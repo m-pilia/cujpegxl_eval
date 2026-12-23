@@ -1,0 +1,45 @@
+# The flags of cujpegxl's .bazelrc, which Bazel does not read from a dependency.
+common --enable_bzlmod
+common --incompatible_default_to_explicit_init_py
+common --incompatible_strict_action_env
+
+build --incompatible_enable_cc_toolchain_resolution
+build --host_platform=@cujpegxl//platforms:linux_x86_64
+build --cxxopt=-std=c++17
+build --host_cxxopt=-std=c++17
+
+build --copt=-O3
+build --host_copt=-O3
+
+build --@rules_cuda//cuda:compiler=clang
+# 32-bit shared, constant and local pointers; clang defaults to 64-bit, which
+# spends a register pair on every shared-memory address.
+build --@rules_cuda//cuda:copts=-fcuda-short-ptr
+
+# Drive CUDA device compilation with the registered hermetic clang cc toolchain
+# rather than whatever clang is on PATH, so the PTX ISA version stays matched to
+# the hermetic ptxas.
+common --repo_env=CUDA_COMPILER_USE_CC_TOOLCHAIN=true
+
+build --@rules_cuda//cuda:runtime=@cuda//:cuda_runtime_static
+
+test --test_output=errors
+
+# One configuration per machine of the evaluation.
+build:gtx1080ti --@rules_cuda//cuda:archs=sm_61
+build:gtx1080ti --@rules_cuda//cuda:version=12.9.2
+
+# ptxas of CUDA 12.9.2 miscompiles gjxl for sm_120.
+build:rtx5060 --@rules_cuda//cuda:archs=sm_120
+build:rtx5060 --@rules_cuda//cuda:version=13.2.1
+
+build:jetson_jp62 --platforms=@cujpegxl//platforms:jetson_orin_nano_jp62
+build:jetson_jp62 --@rules_cuda//cuda:archs=sm_87
+build:jetson_jp62 --@rules_cuda//cuda:aarch64=aarch64
+build:jetson_jp62 --@rules_cuda//cuda:version=12.6.3
+
+# Records what was built in the tools' run metadata.
+build:stamp --stamp
+build:stamp --workspace_status_command=tools/workspace_status.sh
+
+try-import %workspace%/.bazelrc.user

@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "workspace_status_test",
+    size = "small",
+    srcs = ["workspace_status_test.py"],
+    args = ["$(rootpath workspace_status.sh)"],
+    data = ["workspace_status.sh"],
+)

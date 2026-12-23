@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "run_configuration",
+    srcs = ["run_configuration.py"],
+    imports = ["."],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "run_configuration_test",
+    size = "small",
+    srcs = ["run_configuration_test.py"],
+    deps = [":run_configuration"],
+)

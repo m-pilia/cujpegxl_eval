@@ -1,0 +1,50 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -58,7 +58,7 @@
+     version = "13.2.1",
+ )
+ cuda.toolkit(name = "cuda")
+-use_repo(cuda, "cuda")
++use_repo(use_extension("@rules_cuda//cuda:extensions.bzl", "toolchain"), "cuda")
+ 
+ # Unreleased upstream fixes this build requires: a Clang CUDA root for
+ # redistributions (#533), the static nvJPEG link dependencies (#543) and culibos
+@@ -74,13 +74,13 @@
+ # hermetic C++ toolchain in particular is the root module's responsibility.
+ bazel_dep(name = "googletest", version = "1.17.0.bcr.2", dev_dependency = True)
+ bazel_dep(name = "rules_pkg", version = "1.3.0", dev_dependency = True)
+-bazel_dep(name = "rules_python", version = "2.2.0", dev_dependency = True)
+-bazel_dep(name = "nanobind_bazel", version = "3.1.0.bcr.1", dev_dependency = True)
++bazel_dep(name = "rules_python", version = "2.2.0")
++bazel_dep(name = "nanobind_bazel", version = "3.1.0.bcr.1")
+ bazel_dep(name = "toolchains_llvm", version = "1.13.0", dev_dependency = True)
+ bazel_dep(name = "rules_oci", version = "2.3.0", dev_dependency = True)
+ bazel_dep(name = "aspect_rules_lint", version = "2.7.2", dev_dependency = True)
+-bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.3", dev_dependency = True)
+-bazel_dep(name = "libjpeg_turbo", version = "3.2.2", dev_dependency = True)
++bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.3")
++bazel_dep(name = "libjpeg_turbo", version = "3.2.2")
+ 
+ # aspect_rules_lint pulls rules_buf -> gazelle -> rules_go@0.42.0, whose
+ # go_toolchain registration references the CcInfo symbol removed in our pinned
+@@ -93,9 +93,9 @@
+ # .bcr.1 revisions carry the load()-statement fixes Bazel 9 requires. highway is
+ # newer than libjxl's because older releases request the AVX-512 `evex512`
+ # target feature that Clang 22 removed, which voids their target attributes.
+-bazel_dep(name = "highway", version = "1.4.0.bcr.1", dev_dependency = True)
+-bazel_dep(name = "brotli", version = "1.2.0.bcr.1", dev_dependency = True)
+-bazel_dep(name = "skcms", version = "20250916.0.bcr.1", dev_dependency = True)
++bazel_dep(name = "highway", version = "1.4.0.bcr.1")
++bazel_dep(name = "brotli", version = "1.2.0.bcr.1")
++bazel_dep(name = "skcms", version = "20250916.0.bcr.1")
+ 
+ # libjxl is fetched from pinned source and built (testonly) with its vendored
+ # Bazel BUILD files as the validation oracle, resolving @highway/@brotli/@skcms
+@@ -321,7 +321,6 @@
+ pip = use_extension(
+     "@rules_python//python/extensions:pip.bzl",
+     "pip",
+-    dev_dependency = True,
+ )
+ pip.parse(
+     hub_name = "cujpegxl_pip",

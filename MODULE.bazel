@@ -1,0 +1,145 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+module(name = "cujpegxl_eval")
+
+# The build stamp reads this line (tools/workspace_status.sh).
+CUJPEGXL_COMMIT = "830e1918d2caa58da9d9a6e56fd3b6270598485e"
+
+bazel_dep(name = "cujpegxl")
+git_override(
+    module_name = "cujpegxl",
+    commit = CUJPEGXL_COMMIT,
+    # cujpegxl's tools need dependencies that it declares dev-only, which Bazel
+    # ignores in a module that is not the root.
+    patch_strip = 1,
+    patches = ["//patches:cujpegxl_module.patch"],
+    remote = "https://github.com/m-pilia/cujpegxl.git",
+)
+
+# Everything below repeats the parts of cujpegxl's MODULE.bazel that Bazel takes
+# from the root module only: module overrides, the CUDA toolkits, the sysroot and
+# the C++ toolchains. It must match the pinned commit.
+
+bazel_dep(name = "rules_cuda", version = "0.4.0")
+
+# Unreleased upstream fixes this build requires: a Clang CUDA root for
+# redistributions (#533), the static nvJPEG link dependencies (#543) and culibos
+# with mixed CUDA 12 and 13 releases (#549).
+git_override(
+    module_name = "rules_cuda",
+    commit = "dfdb36fc6da727afc58087e0d736bf9ae5b60624",
+    remote = "https://github.com/bazel-contrib/rules_cuda.git",
+)
+
+cuda = use_extension("@rules_cuda//cuda:extensions.bzl", "toolchain")
+
+# GTX 1080 Ti: the last release that targets Pascal (sm_61).
+cuda.redist_json(
+    name = "cuda_12_9_redist",
+    components = ["cccl", "cudart", "curand", "nvcc", "nvjpeg", "nvtx"],
+    platforms = ["linux-x86_64"],
+    sha256 = "236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257",
+    version = "12.9.2",
+)
+
+# Jetson Orin Nano: JetPack 6.2.
+cuda.redist_json(
+    name = "cuda_12_6_redist",
+    components = ["cccl", "cudart", "curand", "nvcc", "nvjpeg", "nvtx"],
+    platforms = ["linux-x86_64", "linux-aarch64"],
+    sha256 = "9c598598457a6463eb92889080c16b2b9dc04150e501b8bfc1536d403ba70aaf",
+    version = "12.6.3",
+)
+
+# RTX 5060.
+cuda.redist_json(
+    name = "cuda_13_2_redist",
+    components = ["cccl", "crt", "cudart", "culibos", "curand", "nvcc", "nvjpeg", "nvtx", "nvvm"],
+    platforms = ["linux-x86_64"],
+    sha256 = "a4cd46534f04a2be56e57a0300012b584276e8783333663ee56c9e8457a02783",
+    version = "13.2.1",
+)
+cuda.toolkit(name = "cuda")
+use_repo(cuda, "cuda")
+
+bazel_dep(name = "rules_python", version = "2.2.0")
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.12",
+)
+use_repo(python, "python_3_12_x86_64-unknown-linux-gnu")
+
+bazel_dep(name = "rules_oci", version = "2.3.0")
+
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+oci.pull(
+    name = "jetson_jp62_image",
+    digest = "sha256:6d1a76e8f9b9c5e1b2430b392bbb61cfe58814044be3fd77aae0577a92ddaa41",
+    image = "docker.io/stereolabs/zed",
+    platforms = ["linux/arm64"],
+)
+use_repo(oci, "jetson_jp62_image", "jetson_jp62_image_linux_arm64")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "umoci",
+    executable = True,
+    sha256 = "b51c267ec394499e42c6fde47f240b7b7dba57ea49df0b5acd304378b82a3b71",
+    url = "https://github.com/opencontainers/umoci/releases/download/v0.6.0/umoci.linux.amd64",
+)
+
+oci_sysroot = use_repo_rule("@cujpegxl//toolchains/sysroot:repositories.bzl", "oci_sysroot")
+
+oci_sysroot(
+    name = "jetson_jp62_sysroot",
+    image = "@jetson_jp62_image_linux_arm64//:index.json",
+    packages = [
+        "libc6",
+        "libc6-dev",
+        "libgcc-11-dev",
+        "libgcc-s1",
+        "libstdc++-11-dev",
+        "libstdc++6",
+        "linux-libc-dev",
+    ],
+    python = "@python_3_12_x86_64-unknown-linux-gnu//:python",
+    umoci = "@umoci//file:downloaded",
+)
+
+bazel_dep(name = "toolchains_llvm", version = "1.13.0")
+
+llvm = use_extension("@toolchains_llvm//toolchain/extensions:llvm.bzl", "llvm")
+llvm.toolchain(
+    extra_compile_flags = {"linux-aarch64": ["-mcpu=cortex-a78ae"]},
+    extra_link_flags = {"linux-aarch64": ["-mcpu=cortex-a78ae"]},
+    # rules_cuda appends the toolchain's flags after a cuda_library's copts,
+    # where the default opt `-O2` would override their `-O3`.
+    extra_opt_compile_flags = {"": ["-O3"]},
+    llvm_version = "23.1.6",
+    # toolchains_llvm 1.13.0 predates 23.1.6, so its distribution is pinned here.
+    sha256 = {"linux-x86_64": "bd4d1c434ff69ef06d19e7934c04708da677e5f2eb51f5bcf052ab91818f0094"},
+    # CUDA's crt headers reject libc++ on x86; host and CUDA host-side objects
+    # must use the same C++ standard library.
+    stdlib = {
+        "linux-aarch64": "dynamic-stdc++-11",
+        "linux-x86_64": "stdc++",
+    },
+    strip_prefix = {"linux-x86_64": "LLVM-23.1.6-Linux-X64"},
+    urls = {"linux-x86_64": ["https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/LLVM-23.1.6-Linux-X64.tar.xz"]},
+)
+llvm.sysroot(
+    label = "@jetson_jp62_sysroot//sysroot:sysroot",
+    targets = ["linux-aarch64"],
+)
+use_repo(llvm, "llvm_toolchain")
+
+register_toolchains(
+    "@llvm_toolchain//:cc-toolchain-x86_64-linux",
+    "@llvm_toolchain//:cc-toolchain-aarch64-linux",
+)
+
+register_execution_platforms("@cujpegxl//platforms:linux_x86_64")

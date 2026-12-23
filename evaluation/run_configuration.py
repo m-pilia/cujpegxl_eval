@@ -1,0 +1,169 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""The settings of the evaluation: data selections, codecs, rate ladders and timing.
+
+They are fixed before any evaluation run; the rate ladders were calibrated on images
+outside the test sets. Codecs, options and option values are named as by cujpegxl's
+`encode_bench` and `rgb_bench`, machines as the build configurations in .bazelrc. This
+module uses the standard library only, so that it also works without Bazel.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Mapping
+
+GTX_1080_TI = "gtx1080ti"
+RTX_5060 = "rtx5060"
+ORIN = "jetson_jp62"
+
+
+# Data.
+
+@dataclasses.dataclass(frozen=True)
+class ColourDescription:
+    matrix: str
+    range: str
+    siting: str
+
+
+# CLIC, JPEG AI and noise, converted from RGB.
+STILL_IMAGE_COLOUR = ColourDescription(matrix="bt709", range="full", siting="center")
+# UVG carries no colour description; these are the usual values of UHD video.
+VIDEO_COLOUR = ColourDescription(matrix="bt709", range="limited", siting="left")
+
+# A sequence is treated as full range if more than this share of its luma samples lies
+# outside the limited range.
+LIMITED_LUMA_RANGE = (16, 235)
+MAX_SHARE_OUTSIDE_LIMITED_RANGE = 0.01
+
+# 36 MP and more, which gjxl cannot encode at effort 7 and above in 8 GB of GPU memory.
+JPEG_AI_EXCLUDED_IMAGES = ("00032", "00038", "00040")
+
+# Of each UVG sequence: the first frames; the one frame that all codecs are timed on,
+# except NVENC in inter mode; and the first frames that are replayed in real time.
+VIDEO_FRAMES = 120
+TIMED_VIDEO_FRAME = 0
+REAL_TIME_VIDEO_FRAMES = 8
+NOISE_FRAMES = 8
+
+RESOLUTIONS = ("2160p", "1080p")
+
+
+# Codecs and rate ladders.
+
+DISTANCES = (0.5, 0.7, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0, 4.0)
+TIMED_DISTANCES = (0.5, 1.0, 2.0, 4.0)
+
+
+@dataclasses.dataclass(frozen=True)
+class Ladder:
+    option: str
+    # The setting whose mean SSIMULACRA2 is closest to cujpegxl's at each distance, or the
+    # distance itself for the codecs that take one.
+    by_distance: Mapping[float, float]
+    # A further setting of lower quality than cujpegxl's lowest, for the BD-rate to cover
+    # the whole quality range of cujpegxl.
+    lowest: float | None
+
+    @property
+    def settings(self) -> tuple[float, ...]:
+        lowest = () if self.lowest is None else (self.lowest,)
+        return (*self.by_distance.values(), *lowest)
+
+    @property
+    def timed_settings(self) -> tuple[float, ...]:
+        return tuple(self.by_distance[distance] for distance in TIMED_DISTANCES)
+
+
+_SAME_DISTANCE = {distance: distance for distance in DISTANCES}
+
+LADDERS = {
+    "cujpegxl": Ladder("distance", _SAME_DISTANCE, lowest=None),
+    "libjxl": Ladder("distance", _SAME_DISTANCE, lowest=8.0),
+    "gjxl": Ladder("distance", _SAME_DISTANCE, lowest=8.0),
+    "nvjpeg": Ladder(
+        "quality",
+        {0.5: 94, 0.7: 91, 1.0: 86, 1.6: 77, 2.0: 73, 2.5: 65, 3.0: 57, 4.0: 44},
+        lowest=25),
+    "nvjpeg2000": Ladder(
+        "quality",
+        {0.5: 97, 0.7: 95, 1.0: 90, 1.6: 81, 2.0: 75, 2.5: 65, 3.0: 55, 4.0: 38},
+        lowest=19),
+    "nvenc-hevc": Ladder(
+        "qp",
+        {0.5: 14, 0.7: 16, 1.0: 19, 1.6: 23, 2.0: 25, 2.5: 27, 3.0: 28, 4.0: 31},
+        lowest=36),
+    "nvenc-av1": Ladder(
+        "qp",
+        {0.5: 18, 0.7: 26, 1.0: 39, 1.6: 65, 2.0: 83, 2.5: 100, 3.0: 112, 4.0: 129},
+        lowest=163),
+}
+
+# Efforts of libjxl and gjxl.
+STILL_IMAGE_EFFORTS = tuple(range(1, 10))
+TIMED_FRAME_EFFORTS = tuple(range(1, 8))
+RGB_INPUT_EFFORTS = {"libjxl": (7,), "gjxl": (1, 7)}
+
+# The Huffman tables change the size and the time of nvJPEG's files, not their quality.
+NVJPEG_HUFFMAN = "optimized"
+TIMED_NVJPEG_HUFFMAN = ("optimized", "default")
+
+NVENC_PRESETS = (1, 4, 7)
+NVENC_MODES = ("intra", "inter")
+# Compression only, with the ladder of constant QP without adaptive quantization.
+NVENC_SPATIAL_AQ_PRESET = 7
+NVENC_SPATIAL_AQ_MODE = "intra"
+
+
+# Timing.
+
+# Every round runs each configuration once, in a new process and in shuffled order.
+ROUNDS = 5
+
+SINGLE_FRAME_PIPELINE_DEPTH = 1
+THROUGHPUT_PIPELINE_DEPTHS = (2, 3, 4)
+
+
+@dataclasses.dataclass(frozen=True)
+class TimedRun:
+    """Least durations of an untimed and then a timed phase.
+
+    Each phase consists of whole passes over the frames, at least one.
+    """
+
+    untimed_seconds: float
+    timed_seconds: float
+
+
+_ONE_PASS_EACH = TimedRun(untimed_seconds=0, timed_seconds=0)
+_LONG_RUN = TimedRun(untimed_seconds=10, timed_seconds=20)
+
+
+def timed_run(codec: str, machine: str) -> TimedRun:
+    """The run of a codec that encodes single frames, NVENC in intra mode included."""
+    if codec == "libjxl":
+        return _ONE_PASS_EACH
+    if codec == "gjxl":
+        # Unlocked GPU clocks need time to settle; the Orin's are locked.
+        return (_ONE_PASS_EACH if machine == ORIN
+                else TimedRun(untimed_seconds=10, timed_seconds=0))
+    return _LONG_RUN
+
+
+# NVENC in inter mode times every sequence once, after this untimed phase and after the
+# untimed encodes of the first frames of the sequence.
+NVENC_INTER_UNTIMED_SECONDS = 10
+NVENC_INTER_UNTIMED_SEQUENCE_FRAMES = 30
+
+NVIDIA_SMI_INTERVAL_SECONDS = 1
+
+
+# Whether an encoder writes practically the same files on two machines: the largest mean
+# absolute differences that count as the same.
+MAX_FILE_SIZE_DIFFERENCE = 0.005
+MAX_SSIMULACRA2_DIFFERENCE = 0.1
+# The files that are also scored for this comparison.
+SCORED_COMPARISON_EFFORTS = (1, 7)
+SCORED_COMPARISON_DISTANCE = 1.0
