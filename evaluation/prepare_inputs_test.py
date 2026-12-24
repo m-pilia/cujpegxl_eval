@@ -12,6 +12,7 @@ import unittest
 import fetch_datasets as fd
 import numpy as np
 import prepare_inputs
+import prepared_inputs
 import run_configuration as rc
 from PIL import Image
 
@@ -34,7 +35,7 @@ class PrepareTest(unittest.TestCase):
         return rgb
 
     def _rows(self) -> list[dict]:
-        return json.loads((self.out / prepare_inputs.MANIFEST).read_text())["rows"]
+        return json.loads((self.out / prepared_inputs.MANIFEST).read_text())["rows"]
 
     def test_sequences_keep_their_order_and_have_their_own_range(self) -> None:
         ranges = {"a.yuv": "limited", "b.yuv": "full", "c.yuv": "limited"}
@@ -93,7 +94,7 @@ class PrepareTest(unittest.TestCase):
         (self.dataset / "a.png").unlink()
         with self.assertRaises(subprocess.CalledProcessError):
             prepare_inputs.prepare(item, self.dataset, checksums, {}, self.out)
-        self.assertFalse((self.out / prepare_inputs.MANIFEST).exists())
+        self.assertFalse((self.out / prepared_inputs.MANIFEST).exists())
 
     def test_rejects_a_dataset_with_other_files(self) -> None:
         self._write_image("a.png")
@@ -102,7 +103,7 @@ class PrepareTest(unittest.TestCase):
         item = prepare_inputs.Input("item", "clic", "native", ("nv12",))
         with self.assertRaisesRegex(fd.DatasetError, "excluded.png"):
             prepare_inputs.prepare(item, self.dataset, checksums, {}, self.out)
-        self.assertFalse((self.out / prepare_inputs.MANIFEST).exists())
+        self.assertFalse((self.out / prepared_inputs.MANIFEST).exists())
 
 
 class NoiseTest(unittest.TestCase):

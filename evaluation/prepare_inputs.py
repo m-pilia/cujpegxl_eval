@@ -31,12 +31,11 @@ import tempfile
 
 import fetch_datasets
 import numpy as np
+import prepared_inputs
 import run_configuration as rc
 import run_document
 from PIL import Image
 from python.runfiles import runfiles
-
-MANIFEST = "manifest.json"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,7 +93,7 @@ def corpus_prep_runs(item: Input, directory: pathlib.Path,
 
 
 def _is_complete(directory: pathlib.Path, settings: dict) -> bool:
-    manifest = directory / MANIFEST
+    manifest = directory / prepared_inputs.MANIFEST
     if not manifest.exists():
         return False
     document = json.loads(manifest.read_text())
@@ -127,7 +126,7 @@ def prepare(item: Input, directory: pathlib.Path, checksums: dict[str, str],
         return False
     metadata = run_document.run_metadata("prepare_inputs")
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / MANIFEST).unlink(missing_ok=True)
+    (out_dir / prepared_inputs.MANIFEST).unlink(missing_ok=True)
     documents = [_run_corpus_prep(arguments, out_dir)
                  for arguments in corpus_prep_runs(item, directory, ranges)]
     children = [document["metadata"] for document in documents]
@@ -137,11 +136,11 @@ def prepare(item: Input, directory: pathlib.Path, checksums: dict[str, str],
         raise fetch_datasets.DatasetError(
             f"{directory} does not hold exactly the files of the dataset: "
             f"{', '.join(sorted(dict(read.items() ^ checksums.items())))}")
-    partial = out_dir / f"{MANIFEST}.part"
+    partial = out_dir / f"{prepared_inputs.MANIFEST}.part"
     run_document.write(
         {"metadata": {**metadata, "settings": settings, "children": children},
          "rows": [row for document in documents for row in document["rows"]]}, partial)
-    partial.replace(out_dir / MANIFEST)
+    partial.replace(out_dir / prepared_inputs.MANIFEST)
     return True
 
 

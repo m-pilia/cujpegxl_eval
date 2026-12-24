@@ -53,12 +53,30 @@ py_test(
 )
 
 py_library(
+    name = "prepared_inputs",
+    srcs = ["prepared_inputs.py"],
+    imports = ["."],
+    deps = [":run_configuration"],
+)
+
+py_test(
+    name = "prepared_inputs_test",
+    size = "small",
+    srcs = ["prepared_inputs_test.py"],
+    deps = [
+        ":prepared_inputs",
+        ":run_configuration",
+    ],
+)
+
+py_library(
     name = "prepare_inputs_lib",
     srcs = ["prepare_inputs.py"],
     data = ["@cujpegxl//tools/corpus:corpus_prep"],
     imports = ["."],
     deps = [
         ":fetch_datasets",
+        ":prepared_inputs",
         ":run_configuration",
         "@cujpegxl//tools/metadata:run_document",
         "@rules_python//python/runfiles",
@@ -80,8 +98,66 @@ py_test(
     deps = [
         ":fetch_datasets",
         ":prepare_inputs_lib",
+        ":prepared_inputs",
         ":run_configuration",
         requirement("numpy"),
         requirement("pillow"),
+    ],
+)
+
+py_library(
+    name = "benchmark_runs",
+    srcs = ["benchmark_runs.py"],
+    imports = ["."],
+    deps = [
+        ":prepared_inputs",
+        ":run_configuration",
+    ],
+)
+
+py_library(
+    name = "testing_inputs",
+    testonly = True,
+    srcs = ["testing_inputs.py"],
+    imports = ["."],
+    deps = [
+        ":prepared_inputs",
+        ":run_configuration",
+    ],
+)
+
+py_test(
+    name = "benchmark_runs_test",
+    size = "small",
+    srcs = ["benchmark_runs_test.py"],
+    deps = [
+        ":benchmark_runs",
+        ":prepared_inputs",
+        ":run_configuration",
+        ":testing_inputs",
+    ],
+)
+
+py_library(
+    name = "write_orin_manifest",
+    srcs = ["write_orin_manifest.py"],
+    imports = ["."],
+    deps = [
+        ":benchmark_runs",
+        ":prepared_inputs",
+        ":run_configuration",
+    ],
+)
+
+py_test(
+    name = "orin_stages_test",
+    size = "small",
+    srcs = ["orin_stages_test.py"],
+    args = ["$(rootpath run_orin_stages.sh)"],
+    data = ["run_orin_stages.sh"],
+    deps = [
+        ":run_configuration",
+        ":testing_inputs",
+        ":write_orin_manifest",
     ],
 )

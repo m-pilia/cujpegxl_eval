@@ -122,6 +122,7 @@ NVENC_SPATIAL_AQ_MODE = "intra"
 
 # Every round runs each configuration once, in a new process and in shuffled order.
 ROUNDS = 5
+SHUFFLE_SEED = 0
 
 SINGLE_FRAME_PIPELINE_DEPTH = 1
 THROUGHPUT_PIPELINE_DEPTHS = (2, 3, 4)
@@ -159,6 +160,28 @@ NVENC_INTER_UNTIMED_SECONDS = 10
 NVENC_INTER_UNTIMED_SEQUENCE_FRAMES = 30
 
 NVIDIA_SMI_INTERVAL_SECONDS = 1
+TEGRASTATS_INTERVAL_MS = 250
+
+# The state of the Orin during timed runs; the clocks are locked.
+ORIN_POWER_MODE = "15W"
+ORIN_CPU_CLOCK_KHZ = 1510400
+ORIN_GPU_CLOCK_HZ = 624750000
+
+
+# Ablation: builds of cujpegxl in which one simplification is replaced by its exact
+# counterpart, and what the counterpart is.
+ABLATION_VARIANTS = {
+    "A2": "libjxl's full cost for the choice of the transform size",
+    "A3": "erosion of the masking field over the whole plane",
+    "A4": "adaptive quantization in single precision with exact functions",
+    "A5": "conversion to XYB with exact functions",
+    "A6": "DCT and coefficients in single precision",
+    "A6b": "X and B planes and their Gaborish filter in single precision",
+    "A7": "median and median absolute deviation from sorted values",
+    "A9": "libjxl's chroma-from-luma fit",
+    "A14a": "libjxl's clustering of entropy-coding contexts, up to 128 clusters",
+    "A14b": "clustering of entropy-coding contexts iterated to convergence",
+}
 
 
 # Whether an encoder writes practically the same files on two machines: the largest mean

@@ -1,0 +1,81 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+
+import benchmark_runs
+import prepared_inputs
+import run_configuration as rc
+import testing_inputs
+from benchmark_runs import Encoder
+
+
+class BenchmarkRunsTest(unittest.TestCase):
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.inputs = pathlib.Path(temporary.name) / "inputs"
+        testing_inputs.write_inputs(self.inputs)
+
+    def _timed(self, machine: str) -> dict[str, benchmark_runs.Run]:
+        runs = benchmark_runs.timed_runs(machine, self.inputs)
+        by_name = {run.name: run for run in runs}
+        self.assertEqual(len(by_name), len(runs))
+        return by_name
+
+    def test_saving_runs_encode_every_frame_once_per_setting_grouped_by_size(self) -> None:
+        frames = prepared_inputs.load_frames(self.inputs, "clic", "nv12")
+        runs = benchmark_runs.saving_runs(Encoder("cujpegxl"), (0.5, 4.0), frames)
+        self.assertEqual([(run.name, [file.path for file in run.files]) for run in runs],
+                         [("cujpegxl_distance=0.5_6x4", ["clic/a.nv12", "clic/c.nv12"]),
+                          ("cujpegxl_distance=0.5_8x2", ["clic/b.nv12"]),
+                          ("cujpegxl_distance=4.0_6x4", ["clic/a.nv12", "clic/c.nv12"]),
+                          ("cujpegxl_distance=4.0_8x2", ["clic/b.nv12"])])
+        self.assertEqual(runs[1].options,
+                         ("--codec=cujpegxl", "--dims=8x2", "--dataset=clic", "--distance=0.5",
+                          "--matrix=bt709", "--range=full", "--siting=center"))
+
+    def test_a_round_times_all_codecs_at_all_settings_and_resolutions(self) -> None:
+        # cujpegxl at 4 depths, nvJPEG with 2 kinds of tables, nvJPEG2000, and 7 efforts each
+        # of libjxl and gjxl; 4 rate settings; 2 resolutions.
+        self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2)
+
+    def test_timed_options_of_each_codec(self) -> None:
+        runs = self._timed(rc.GTX_1080_TI)
+        long_run = ("--min-warmup-seconds=10", "--min-seconds=20")
+        for name, program, options in (
+                ("cujpegxl_pipeline-depth=2_distance=1.0_1920x1080", "encode_bench",
+                 ("--pipeline-depth=2", "--distance=1.0", "--matrix=bt709", "--range=limited",
+                  "--siting=left", *long_run)),
+                ("nvjpeg_huffman=default_quality=44_3840x2160", "encode_bench",
+                 ("--huffman=default", "--quality=44", *long_run)),
+                ("libjxl_effort=7_distance=0.5_3840x2160", "rgb_bench",
+                 ("--effort=7", "--distance=0.5", "--warmup=3", "--iterations=3")),
+                ("gjxl_effort=1_distance=4.0_3840x2160", "rgb_bench",
+                 ("--effort=1", "--distance=4.0", "--min-warmup-seconds=10", "--iterations=3"))):
+            with self.subTest(name):
+                self.assertEqual(runs[name].program, program)
+                self.assertEqual(runs[name].options[3:], options)
+
+    def test_gjxl_has_one_untimed_pass_on_the_orin(self) -> None:
+        run = self._timed(rc.ORIN)["gjxl_effort=1_distance=4.0_3840x2160"]
+        self.assertEqual(run.options[-2:], ("--warmup=3", "--iterations=3"))
+
+    def test_rounds_have_the_same_runs_in_different_but_fixed_orders(self) -> None:
+        runs = list(self._timed(rc.ORIN).values())
+        rounds = benchmark_runs.shuffled_rounds(runs)
+        self.assertEqual(len(rounds), rc.ROUNDS)
+        orders = {tuple(run.name for run in shuffled) for shuffled in (runs, *rounds)}
+        self.assertEqual(len(orders), rc.ROUNDS + 1)
+        self.assertEqual({tuple(sorted(order)) for order in orders},
+                         {tuple(sorted(run.name for run in runs))})
+        self.assertEqual(rounds, benchmark_runs.shuffled_rounds(runs))
+
+
+if __name__ == "__main__":
+    unittest.main()
