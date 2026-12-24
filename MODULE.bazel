@@ -4,7 +4,7 @@
 module(name = "cujpegxl_eval")
 
 # The build stamp reads this line (tools/workspace_status.sh).
-CUJPEGXL_COMMIT = "830e1918d2caa58da9d9a6e56fd3b6270598485e"
+CUJPEGXL_COMMIT = "28fa38592357b27d19c7e2a89913bacc9ead6944"
 
 bazel_dep(name = "cujpegxl")
 git_override(
@@ -71,6 +71,10 @@ python.toolchain(
     python_version = "3.12",
 )
 use_repo(python, "python_3_12_x86_64-unknown-linux-gnu")
+
+# cujpegxl's locked Python packages.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+use_repo(pip, "cujpegxl_pip")
 
 bazel_dep(name = "rules_oci", version = "2.3.0")
 

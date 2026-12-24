@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@cujpegxl_pip//:requirements.bzl", "requirement")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 py_library(
     name = "run_configuration",
@@ -15,4 +16,72 @@ py_test(
     size = "small",
     srcs = ["run_configuration_test.py"],
     deps = [":run_configuration"],
+)
+
+py_library(
+    name = "seven_zip",
+    srcs = ["seven_zip.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "seven_zip_test",
+    size = "small",
+    srcs = ["seven_zip_test.py"],
+    deps = [":seven_zip"],
+)
+
+py_library(
+    name = "fetch_datasets",
+    srcs = ["fetch_datasets.py"],
+    data = ["datasets.json"],
+    imports = ["."],
+    deps = [
+        ":run_configuration",
+        ":seven_zip",
+    ],
+)
+
+py_test(
+    name = "fetch_datasets_test",
+    size = "small",
+    srcs = ["fetch_datasets_test.py"],
+    deps = [
+        ":fetch_datasets",
+        ":run_configuration",
+    ],
+)
+
+py_library(
+    name = "prepare_inputs_lib",
+    srcs = ["prepare_inputs.py"],
+    data = ["@cujpegxl//tools/corpus:corpus_prep"],
+    imports = ["."],
+    deps = [
+        ":fetch_datasets",
+        ":run_configuration",
+        "@cujpegxl//tools/metadata:run_document",
+        "@rules_python//python/runfiles",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)
+
+py_binary(
+    name = "prepare_inputs",
+    srcs = ["prepare_inputs.py"],
+    deps = [":prepare_inputs_lib"],
+)
+
+py_test(
+    name = "prepare_inputs_test",
+    size = "small",
+    srcs = ["prepare_inputs_test.py"],
+    deps = [
+        ":fetch_datasets",
+        ":prepare_inputs_lib",
+        ":run_configuration",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
 )

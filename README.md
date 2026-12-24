@@ -7,6 +7,8 @@ The encoders, the benchmark programs and the quality metrics are those of cujpeg
 | Path | Content |
 |---|---|
 | `evaluation/run_configuration.py` | The settings of the experiments: data selections, codecs, rate ladders and timing |
+| `evaluation/fetch_datasets.py` | Downloads the datasets and checks them against `evaluation/datasets.json` |
+| `evaluation/prepare_inputs.py` | Writes the frames that the encoders read |
 | `patches/cujpegxl_module.patch` | Makes cujpegxl's tools usable from another Bazel module; it changes no source file |
 | `tools/workspace_status.sh` | The build stamp |
 
@@ -49,6 +51,37 @@ bazelisk run --config=gtx1080ti --config=stamp -c opt \
 
 `encode_bench`, `rgb_bench`, `golden_hash` and `quality_benchmark` document their options with `--help`.
 
+## Datasets
+
+The datasets belong to third parties and are not part of this repository, which only holds the address, size and sha256 sum of every file. Check that their terms allow your use before you download them.
+
+| Dataset | Used | Terms | Reference |
+|---|---|---|---|
+| [CLIC 2025](https://archive.compression.cc/2025/tasks/) image test set | all 30 images | [Unsplash license](https://unsplash.com/license), according to the organizers | The Challenge on Learned Image Compression, 2025; the organizers ask for no particular citation |
+| [JPEG AI](https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software) test set, from `data/test` of the reference software at commit `4ca364871e34` | 47 of 50 images, without 00032, 00038 and 00040, which are too large for one of the encoders | None stated for the images, so do not redistribute them | JPEG AI reference software, Rec. ITU-T T.840.1 \| ISO/IEC 6048-1; no particular citation is asked for |
+| [UVG](https://ultravideo.fi/dataset.html), 3840x2160, 8-bit 4:2:0 | the first 120 frames of all 16 sequences | [CC BY-NC 3.0](https://creativecommons.org/licenses/by-nc/3.0/): attribution, no commercial use. The sequences are the property of Digiturk | Requested by the authors: A. Mercat, M. Viitanen, and J. Vanne, "UVG dataset: 50/120fps 4K sequences for video codec analysis and development", in Proc. ACM Multimedia Syst. Conf., Istanbul, Turkey, June 2020 |
+
+```sh
+python3 evaluation/fetch_datasets.py --root $DATASETS
+```
+
+This needs Python 3.11 or later with its `bz2` and `lzma` modules, but neither Bazel nor any other package. It downloads 54 GB, of which the UVG archives are nearly all, and keeps 24 GB. The archives are downloaded one at a time and deleted once their frames are taken out, so 30 GB of free space are enough.
+
+Every file is checked, also when it is already there. If the program is interrupted, or a server refuses further requests for a while, run it again: it continues where it stopped. A second run downloads nothing if everything is correct. `--datasets` selects some of the datasets. `--source DIR` takes the files from a directory that already holds them as distributed, archives not unpacked, and checks them in the same way.
+
+The checksums of JPEG AI are those that its repository publishes. The sources of CLIC and UVG publish none, so theirs are those of the files as downloaded in December 2026.
+
+The UVG files do not state whether their samples have the limited or the full range. The program measures the share of luma samples outside the limited range and records it, with the range that follows from it, in `uvg/range.json`.
+
+## Inputs of the experiments
+
+```sh
+bazelisk run --config=gtx1080ti --config=stamp -c opt //evaluation:prepare_inputs -- \
+    --datasets-root $DATASETS --out-dir $INPUTS
+```
+
+This converts the datasets with cujpegxl's `corpus_prep` to the raw frames that the benchmark programs read, one directory per input, 34 GB in total. `--inputs` selects some of them; `--help` lists them all. The `manifest.json` of an input lists its files in the order in which they are used, with their sizes, colour description and sha256 sums. The conversion rounds floating-point results, so use the Python packages that Bazel provides: with other versions of NumPy a few samples can differ.
+
 ## Build stamp
 
 With `--config=stamp`, every run document records in `metadata.build.stamp`:
@@ -69,8 +102,10 @@ Set `CUJPEGXL_COMMIT` in `MODULE.bazel`. Bazel ignores the toolchain setup of a 
 ## Tests
 
 ```sh
-bazelisk test //...
+bazelisk test --config=gtx1080ti //...
 ```
+
+The tests need neither a GPU nor a network connection.
 
 ## License
 

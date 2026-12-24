@@ -1,0 +1,561 @@
+{
+  "clic": [
+    {
+      "url": "https://downloads.compression.cc/clic2025_image_test.zip",
+      "bytes": 121173030,
+      "sha256": "c479a92b7579f716826822fe892abbe583cfa7cd7f07730a14227a98c7870e92",
+      "contents": [
+        {
+          "name": "02809272b4ca9b08af45771501b741296187c7e26907efb44abbbfcb6cd804f7.png",
+          "sha256": "25765b75502ddaac4fe81890b19f5e3f721885f03aea884600bb9ee14232f7f9"
+        },
+        {
+          "name": "0369d229ba4c9965d5caeb38c359a027a810968eee930b81520b604e76b4df14.png",
+          "sha256": "fd0298d273adfa611a6f5ee6c8164c081fa4a2a823f3b0b38763c95adde64af7"
+        },
+        {
+          "name": "07b9f93f170a0381836bdf301280a5b80b2c4be6e66f793a3c335dc200fb4e5b.png",
+          "sha256": "093af998fc083fcf4165ce77d58e4072face3ecff1ffc052dbac4a69c7ab61fb"
+        },
+        {
+          "name": "0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png",
+          "sha256": "b721a4f724fe89d9fd66c3ec5d8609601f41296d1eaf03f9797d5a7ef7c02df6"
+        },
+        {
+          "name": "1b4ad095795ac552b38a21d51be7bfaee8e7d0a70619d84767814321df4ed062.png",
+          "sha256": "7fa08bdf2ad27158666c6a74e26eb690e0e9cb85c3cb9902a498ab1ccc658f69"
+        },
+        {
+          "name": "1cba10ad9bb4ced57e42f7656c5f2a58d32dc6bad084957d2f8d1c78e0fcd224.png",
+          "sha256": "f5caab3e1c6c622da17cd219af22d9d56278aeb59c16f7e05a7d1e7a905f6fad"
+        },
+        {
+          "name": "2397c73f8feeb8f630fe055da5551c671794afae80528e8612dc62fc0cf61294.png",
+          "sha256": "7955c11f6c380c6f542a0fb1c8c77eaf7f92a7b3524518b2f8ee35f14e8232a9"
+        },
+        {
+          "name": "2684452db505ddbbb53f42a3f3bcfe86fdd0d6d8d98c029db4b4c6fc1f55b750.png",
+          "sha256": "f71b777b33f8a2b1a9c4133b0c7df38dc6df2b0b419805ecb8889befcea4470c"
+        },
+        {
+          "name": "2a760bf1ccea6998be3890dcc2371b23f35fe3006562884b45bc534a621d5c12.png",
+          "sha256": "aa861657930bfbb8ce98a43a1dbe0d12410714bd89096f6b8b46fe18a0510003"
+        },
+        {
+          "name": "4ebc0e6c463bcf8ada38673c268aae56d44864347fd74b81a9fb5659bf96a010.png",
+          "sha256": "fbeb085d17383d39dde356c852fd9cfc66807e1adf5bb31526888fa6931da73c"
+        },
+        {
+          "name": "50d13125b665e0c4c1673264807bfc3cc7a217819329696843fea4c69aff8b91.png",
+          "sha256": "d6237c3b2360ed0c22a62059e61faa198894989d3eeb5782db68893fbdccaf16"
+        },
+        {
+          "name": "50fe4c3d47d864858e1aaa60fecef5c453b4e18d2b368718eeb5c1e249e0c902.png",
+          "sha256": "1da209a2eb8d1a3ef3a344d661ad2ce2ebd0c7874b1be1fe75ace1ddada68150"
+        },
+        {
+          "name": "581048154e3c4b579c79155742dcf643c18b9bb47782aca7f0768eff185bc32e.png",
+          "sha256": "9a24d724bdd4905a552496ff8279b8aa9185b8f90332423ec45050863acb159d"
+        },
+        {
+          "name": "608cb09e6ffc66d4bc838d4088bf4c0ab889d7e83d4f5d78805cbc4497e432a1.png",
+          "sha256": "06b5950cef7618d226a14cbf7de9e4f4230896439479386c7eea38021c3c885c"
+        },
+        {
+          "name": "79b1bb29124f590c2e99e6c71c18affe25115d594a821cadc58bf24bf94dae8d.png",
+          "sha256": "fdb5544fb2e86e04d612a229dc11b2dc6dac71612c5d7842b499523264a36030"
+        },
+        {
+          "name": "8426ed2245c791232862b0a0b2a62a1f17031e8e6e38921fe939df0b3a05ac41.png",
+          "sha256": "4c50810f6b7032d617447f313a696712654ddad679df0e693a22e849d0d2ab4d"
+        },
+        {
+          "name": "86127fbdb368eb28c3039cf61aff1c4cfdc4ade24070c8f2389968d5ead681e1.png",
+          "sha256": "0361106edaa80377dd9892831f6aa0c75dd35a9ee7f5d3ebaaa3fc0dc8f5b56d"
+        },
+        {
+          "name": "937476dd72f98638f34299dda5e9c252621b5e809c364692fc2934e000583286.png",
+          "sha256": "9d66fc1e18cd18042143327beccc1cdda4e840963b4448f2420e1fe7f90cd3eb"
+        },
+        {
+          "name": "a2a946cc516f9eec0f141da3c31a96df94fe342c651af46f0d38f6c04400323a.png",
+          "sha256": "b675cd605f13e6e420a98167d7b9dcdf86d7f41ddb27f62cd1cb659dc47879b0"
+        },
+        {
+          "name": "a365e6541bab5c0f4e01bf43a0c3a655d88292a8ac45403a889c308d11854555.png",
+          "sha256": "6fcc239ce3c492c8bedcb880e4932929af13e244e229f02df748caabdc8222af"
+        },
+        {
+          "name": "b0b3744cc6b5ad6426b1ac02909b4389ea7fc4140d72a888ccdfb21f573a6db4.png",
+          "sha256": "23853b548b24c4c6ff5c1a9aa88542373ce24a7bc89d14e2944ca80c4ab737ad"
+        },
+        {
+          "name": "bb7344a2ba499b2d48b891abee1b903dc17d265437ac57028b5999b6cd5bcdc4.png",
+          "sha256": "df1858364c3f721c04f6393b758a62ac0f43247a05dc4e886fbc09cb8894fd0d"
+        },
+        {
+          "name": "c9510efb03d1852c29ecad84cc0558768728681a3b9b04eae0dbbd9be142dd95.png",
+          "sha256": "9e0b002c8feae5a335f0ef066a0c46a1fddce0bcf28324befd936d846aaf12bb"
+        },
+        {
+          "name": "d0208a1e9b4fde642b9752da2907d82d5b530a6e2e6e18ef71d5524a92d1cf9a.png",
+          "sha256": "03f7d79eef173285da85326bb02ec3fb16a1962f48ffc27b4bcfcfdbad732068"
+        },
+        {
+          "name": "da52c4f66dc00c2f381e8475fbf8a7aa2c5433a9c59cc175646c62e02892faf7.png",
+          "sha256": "d737e02d068f2e1469f112ebc4e4b57588f59e70dfa3ec6efaa6edac179076e5"
+        },
+        {
+          "name": "e0d8e29cadfc99663c7d1a4a5afe20c454ec54d0d873776ec397c59405c74790.png",
+          "sha256": "32be6616b7e3e301b8c237f76ef1d97feda01815384ff39f13469ecd54044245"
+        },
+        {
+          "name": "ebfd571f1c6824316047a29cb5f376eec15f56dd51821119c1842be068a8b950.png",
+          "sha256": "f3037fc958ef0b494dba4fedf9e5df8f0102488f362d92fb60b5a49a36751bcc"
+        },
+        {
+          "name": "eda6d42794b0d0140628fa90fc0c14a7ba88159b8474d0077027c32ee2ddf6f0.png",
+          "sha256": "c5229eaf180038abe8e5ba901413d718a4b6593a87f74b306d9b0103a2112d8c"
+        },
+        {
+          "name": "f67f11de4ca9ebda3db52c41fd3d26c3105687b2d37571e54631a1e4486d0b30.png",
+          "sha256": "b7ee6054e39421543b63216dcd72cde40d8e8a4f1a7f0f1029635b200cb41eeb"
+        },
+        {
+          "name": "ff32adfa29d4b5de26293352f53cc983d12d3ededd71fe65ca0ef0d887be65c4.png",
+          "sha256": "c06e9809bf61c5e849ce0e515e76edfe02801b0da3bd9730958f08548173fdc0"
+        }
+      ]
+    }
+  ],
+  "jpeg_ai": [
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00001_TE_2096x1400_8bit_sRGB.png",
+      "bytes": 4481772,
+      "sha256": "1525ab3e3f2cdec5056ee09f8b2e44e8eb2d97ecd1d65329a4a48f6791d52527"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00002_TE_2144x1424_8bit_sRGB.png",
+      "bytes": 5474970,
+      "sha256": "9fd7fc49c9abf5fc3bb4d7a2eb991e611001b76c35f11f6c4b3d504489f45f93"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00003_TE_1944x1296_8bit_sRGB.png",
+      "bytes": 3108999,
+      "sha256": "7b211cc026c7df90b42f9b3fac8b9e97ef069ef2d75207d688ec194d33bf16e2"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00004_TE_1808x1352_8bit_sRGB.png",
+      "bytes": 4805109,
+      "sha256": "79a395c9da96586f4de9ff727b04f6efd56fd4a753a546894bf001f3b1ac9fee"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00005_TE_1336x872_8bit_sRGB.png",
+      "bytes": 1407943,
+      "sha256": "b2a1889ca49594bf6f20c04078fa712b7c1505394913110ee908a5626592c616"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00006_TE_1544x1120_8bit_sRGB.png",
+      "bytes": 2454272,
+      "sha256": "a5c26559692161150a5d82cde8cdeb0023777f274bf64a5765b04d1b6c453998"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00007_TE_1472x976_8bit_sRGB.png",
+      "bytes": 2189338,
+      "sha256": "abe0121ebdf01cc67965d76cc406f18a7bb3beac703aebbc5ef125aa6d3f4533"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00008_TE_1912x1272_8bit_sRGB.png",
+      "bytes": 3641376,
+      "sha256": "88f39d52fbc8ca8397d5b8cec5f7dc355aa160a16f088352e63db5e9b5c8a149"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00009_TE_1976x1312_8bit_sRGB.png",
+      "bytes": 5792442,
+      "sha256": "a0a949c57cc182678f9b66b3d94003615ef86ccf65398f5a3046be0d49e20357"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00010_TE_1744x1160_8bit_sRGB.png",
+      "bytes": 4053607,
+      "sha256": "47a3af324265a730009eebd1db29737c75769dc59bc6c301f079bb02ad4e6147"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00011_TE_1512x2016_8bit_sRGB.png",
+      "bytes": 5683945,
+      "sha256": "1f2510b5fd245a755de48f672348f326b81b8f36d194746f2388619cdcd270a5"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00012_TE_1920x1280_8bit_sRGB.png",
+      "bytes": 3885449,
+      "sha256": "889fa0cdc505721cc6a9bfb62958b1e250d9748549b95037803422f6f07fe126"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00013_TE_3680x2456_8bit_sRGB.png",
+      "bytes": 12966515,
+      "sha256": "49ccd70835063719d08c2db993a0513784b1ad41d6c8f604a82b427fb467745e"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00014_TE_3680x2456_8bit_sRGB.png",
+      "bytes": 12377505,
+      "sha256": "f138e1596583193b093372f616771acd904fa2459729fb9f1846af7bd2f78b41"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00015_TE_1744x2000_8bit_sRGB.png",
+      "bytes": 6247277,
+      "sha256": "211a94010a9d4d8cc90fa473b3345447afadd9ca54b80f0fc72b47a71ff5ebc2"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00016_TE_1192x832_8bit_sRGB.png",
+      "bytes": 1522833,
+      "sha256": "5389e4a922022acaf9eabe382d017ae5b5924c8cf38df0d95d4af409028b0044"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00017_TE_1280x848_8bit_sRGB.png",
+      "bytes": 1879654,
+      "sha256": "f362cfb4c6ff561059599964cfba396877d44642670222a3152f0b3daa01a20c"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00018_TE_3032x1856_8bit_sRGB.png",
+      "bytes": 12324665,
+      "sha256": "bb2011fa44bfb940f90305b0ec1bfa1a44298e2b6f329f5dabe3ff3bb9853dc1"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00019_TE_1920x1080_8bit_sRGB.png",
+      "bytes": 3165974,
+      "sha256": "8cc71813d4931ae0411d9d03f53e2b451b888936f6961f81fcb8b18931f6bf06"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00020_TE_3680x2456_8bit_sRGB.png",
+      "bytes": 15818818,
+      "sha256": "eafa64174e9a474abca892ecbb0b2205abb7d350462ec84f2ba2f6e37872ef32"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00021_TE_2192x1520_8bit_sRGB.png",
+      "bytes": 6751590,
+      "sha256": "697e8bd9c484c17c9ff1515f502506496c64fa3595ffb21d967be5044b8510ba"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00022_TE_1248x832_8bit_sRGB.png",
+      "bytes": 1694477,
+      "sha256": "78854bd7fecfed78c9f0404fe288aff1cdb0b670c462e52c78e9b6405a4699d5"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00023_TE_2464x1640_8bit_sRGB.png",
+      "bytes": 6780366,
+      "sha256": "58aa10167483fb1a5e4d4a90baa1596b6f0c62009f5db8fc7608027b46182cd1"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00024_TE_1536x1024_8bit_sRGB.png",
+      "bytes": 2934084,
+      "sha256": "113177f44a3aedb66eab58caa1ba2646230c06dc631cd9c06ecbbe5483ca3990"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00025_TE_1984x1320_8bit_sRGB.png",
+      "bytes": 3926741,
+      "sha256": "e116fb021f7eb31c9e9759b2d5cd9c9750db6efee2e52d74835633b7b3624c13"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00026_TE_1784x1296_8bit_sRGB.png",
+      "bytes": 3835081,
+      "sha256": "07816acc0bf989eb2bcd40b27daa24df5721aaedbbcb9ca6c73388c1e9657043"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00027_TE_3680x2456_8bit_sRGB.png",
+      "bytes": 20100039,
+      "sha256": "dfceca52c200fa1b9f4e702b581ff9cf75d16697aa20346c9af86cf7e2c377cf"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00028_TE_800x1200_8bit_sRGB.png",
+      "bytes": 1396026,
+      "sha256": "9647f58ba18dab77c70fba2e5cf34b7995fa9c65416909a28de94400a03d3542"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00029_TE_976x1472_8bit_sRGB.png",
+      "bytes": 1960708,
+      "sha256": "4b4141b41de3002629e39a3c0d8f767468170dc0d4307340ba06aa53368495a2"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00030_TE_560x888_8bit_sRGB.png",
+      "bytes": 860738,
+      "sha256": "0854889af159c0f55652acaed39e598df216de550d54d827ea40d993098a8883"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00031_TE_1752x1856_8bit_sRGB.png",
+      "bytes": 5317819,
+      "sha256": "248fdc9e03f777300275bcfe85e4b433af34fcbe673d4c04e843415e9c8f45a7"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00032_TE_7680x5120_8bit_sRGB.png",
+      "bytes": 75501148,
+      "sha256": "47a36f1ad817f326592a769d3e2cc8b093e7355f5272d8681002a8506074c127"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00033_TE_2120x1608_8bit_sRGB.png",
+      "bytes": 5561702,
+      "sha256": "ae647b83f415cbf785ebe78d50c149266ab5eb372a2c5f1185f52fd90afd39fc"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00034_TE_1072x928_8bit_sRGB.png",
+      "bytes": 1671278,
+      "sha256": "6f7a0edc938981146b0e6f8098a33f2fa83b31d65a7826be6d0a7a2ccdf5563f"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00035_TE_877x1658_8bit_sRGB.png",
+      "bytes": 2211303,
+      "sha256": "0fc0fa7f1879c9bad2c006d78560c73a93f395ccf2daa78529be7b54f70f36a7"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00036_TE_998x1675_8bit_sRGB.png",
+      "bytes": 2828349,
+      "sha256": "fbfcfea52f916de9eb444da217d16a1e875d579d7954e28dde2f181bceda22e1"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00037_TE_5616x3744_8bit_sRGB.png",
+      "bytes": 27560928,
+      "sha256": "4062c71b5003351c2282ca203d3af338c8e6261d84dd959474808c626dd2ba1f"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00038_TE_8160x6120_8bit_sRGB.png",
+      "bytes": 83962990,
+      "sha256": "12b10a87e074eec8c031844038b9a05a722abfe37f74b51faf4c84a22e8cd162"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00039_TE_5464x3640_8bit_sRGB.png",
+      "bytes": 29495335,
+      "sha256": "cb411cb2a855ca03ea1c5e299f77186120e85a5be35e5e2a37d094c03ecb60b8"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00040_TE_7394x4932_8bit_sRGB.png",
+      "bytes": 52582102,
+      "sha256": "e90a14c077e94e3cb94fd1be7548069ec96f6edb135276207071cb6fce44301e"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00041_TE_3374x5055_8bit_sRGB.png",
+      "bytes": 32640698,
+      "sha256": "8a74edd0434f3e180654d49f3e1b74b606c9b5b675b6a9a0292c7c84921b02a8"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00042_TE_2787x4004_8bit_sRGB.png",
+      "bytes": 16447045,
+      "sha256": "6dfaff5a3631fda2d91f13c6c2e7806a4894f77ccf065a8f0976f0967b690362"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00043_TE_945x840_8bit_sRGB.png",
+      "bytes": 972338,
+      "sha256": "21dbdb904adbf96f00f59923d777f028e38085fcbb2fce07729556937740fe8c"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00044_TE_1430x1834_8bit_sRGB.png",
+      "bytes": 4692928,
+      "sha256": "7b04fd5183379ba25cb348833166827b900d9f9f04d34c9a74f460ad02926cb6"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00045_TE_2533x1897_8bit_sRGB.png",
+      "bytes": 6836345,
+      "sha256": "8352cc700b01c2695003192f93cc5a1b334e63024edf605dad6ec3ce44ad3ea7"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00046_TE_2816x1878_8bit_sRGB.png",
+      "bytes": 8926587,
+      "sha256": "914d8b7ac480b356a4943ce53bd1ea01f522ca8f2cf2c13218899e734ca7d563"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00047_TE_2500x1875_8bit_sRGB.png",
+      "bytes": 11637779,
+      "sha256": "74b5fbf3276a386bf1f731e792a36d405e7897f39b4a6b29c8a4209b57ecd7f7"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00048_TE_2500x1667_8bit_sRGB.png",
+      "bytes": 9158252,
+      "sha256": "8103c4ffd28ef9beab291a36770bea7e6ff298c2ef29ae7d31a4d17bd505aec2"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00049_TE_5566x3569_8bit_sRGB.png",
+      "bytes": 36388851,
+      "sha256": "f75f470fa1500811a6e750e50a3c8acc1f4a95e8d1d9fa15c205aa51bfc8ec31"
+    },
+    {
+      "url": "https://gitlab.com/wg1/jpeg-ai/jpeg-ai-reference-software/-/raw/4ca364871e341daacc27485896aff720831fccce/data/test/00050_TE_3976x2652_8bit_sRGB.png",
+      "bytes": 16889297,
+      "sha256": "175710bfdfb8f05f12c1eae1ccefc61577f90b65a8fd4ab69d592d0153aaaacb"
+    }
+  ],
+  "uvg": [
+    {
+      "url": "https://ultravideo.fi/video/Beauty_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 4154000064,
+      "sha256": "b3599a88f42fc846da1c8c9d97aa5a63d96ad0c512d1c2ecf6bb7ff8b4d35389",
+      "contents": [
+        {
+          "name": "Beauty.yuv",
+          "sha256": "d709dad0e095c671f4274c7c7f9effdd76d1246d58b369edbae736c6c87fc7cc"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/Bosphorus_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 2859718013,
+      "sha256": "1c0d638a056502b95700cabe1d4837ff69f5818dd930a9788eaf81e82d850b2b",
+      "contents": [
+        {
+          "name": "Bosphorus.yuv",
+          "sha256": "d57f6d1d33f409e1f90d2d8473f33ad46408f063dfbffdbf57165e69e8ba1d73"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/CityAlley_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3391564647,
+      "sha256": "f534447b573b4027b122882aec538b7d52598aba5585498615a3a50057d34780",
+      "contents": [
+        {
+          "name": "CityAlley.yuv",
+          "sha256": "8f4b0bd6f320fb25ff779675bbeb5f3c4e7b0b6e2f97719d54c698a9c2130e88"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/FlowerFocus_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3716933350,
+      "sha256": "d8801c3964644438128d49259a9c4ff076bac031236c926cf6256e69d099972e",
+      "contents": [
+        {
+          "name": "FlowerFocus.yuv",
+          "sha256": "243f85751c06b656ac3bb3dd78182eb93c287bd3029311cee1aa1c9ab262e993"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/FlowerKids_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3081514023,
+      "sha256": "849646b02eb48bedcfe0197bc922144db6517d5208fb2ba73a5e1083dc1bb670",
+      "contents": [
+        {
+          "name": "FlowerKids.yuv",
+          "sha256": "73528d85d5f1b2b7136eef94bc07d62ba3084448ea4b0fb52e8356f316b0dcc6"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/FlowerPan_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 4348578925,
+      "sha256": "eabe7ad4d00377f4ca0d228aa6d8cb8c104a780f3aceec854efa6526505af2ef",
+      "contents": [
+        {
+          "name": "FlowerPan.yuv",
+          "sha256": "ab1c3e38a8db9ce164b7cda35018896d569bc679f56235e02c039f769c6378fe"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/HoneyBee_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3766406267,
+      "sha256": "e49796da6ac8bc875cd9f7f1c3eb95c0bc3f02ec054307b2c0e54d9501037582",
+      "contents": [
+        {
+          "name": "HoneyBee.yuv",
+          "sha256": "6981423666abb07b1b2ad40339c9c98a6d7a6855f0547b83fe4dd4f0853bb100"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/Jockey_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3453463918,
+      "sha256": "46a8d03f9cfe846d632fbbe503ce3be1d8697be2d332ec206d934153aa92720b",
+      "contents": [
+        {
+          "name": "Jockey.yuv",
+          "sha256": "e073f597a68d51fb9239115974a98016261b4effbe2929d2bd67b62f5b6389c1"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/Lips_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 4225167445,
+      "sha256": "6cedcff27191626a0aaade7394100db57f179de99813a5747134b8447cf05fab",
+      "contents": [
+        {
+          "name": "Lips.yuv",
+          "sha256": "7658e4fe1c520bc55c6d309e906387a124e2be5a0a286926bcb78b9fff017680"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/RaceNight_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3947623132,
+      "sha256": "fea9b0e75816fc35dc45f70d665bbe12a38352cf7faf0ad08154d29ea5463e4d",
+      "contents": [
+        {
+          "name": "RaceNight.yuv",
+          "sha256": "b941edd07150a13e58c8250e530874caab294bf5cc157f1b9a4c2a5851d6eb9c"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/ReadySetGo_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3285853332,
+      "sha256": "c2eb5c6fb74bf6ee98fa082ab0b3ade4290a39a5595ede06602e99b22dc3c618",
+      "contents": [
+        {
+          "name": "ReadySetGo.yuv",
+          "sha256": "91334e786ff5067ed2de084b21e9599af07cd9891015149626149f36d796ea2b"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/RiverBank_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3830694265,
+      "sha256": "7fab8507f065cf2f75ab8f07eb2d2cbea74a2b2842cb6ad2bd067c3d4459070d",
+      "contents": [
+        {
+          "name": "RiverBank.yuv",
+          "sha256": "8a7951f3f0072dab16ac32f3b52fe6a2c3ea5716e9497b770e4d25954ccb1eb0"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/ShakeNDry_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 1881757324,
+      "sha256": "768f515f7c6d6138f2a1a0ca6c00039163f2fa8637dad6c58f9a1050fe19e3e8",
+      "contents": [
+        {
+          "name": "ShakeNDry.yuv",
+          "sha256": "2fb404d98e151f6068a2fe0bcf3984ee87a0560f08443b1ffc4afef2127eae9b"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/SunBath_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 1259492553,
+      "sha256": "c6abdb25c8dd98bc64016698ed86d13882ece0ea6eb9e86a440d9708d0ec0c4a",
+      "contents": [
+        {
+          "name": "SunBath.yuv",
+          "sha256": "6ca63b583a335b766d41dd74af684d4eba38fa5aad58f47b22bb2afc0542954b"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/Twilight_3840x2160_50fps_420_8bit_YUV_RAW.7z",
+      "bytes": 3564229099,
+      "sha256": "8938ada3b8f8f5fce16ba3efaec2a75381f71f78324a2ba3fff248353a27c6a2",
+      "contents": [
+        {
+          "name": "Twilight.yuv",
+          "sha256": "1b5f54f02cd3aeffb629c495a891e6656565ad2e09bfa1987974219d2075f39f"
+        }
+      ]
+    },
+    {
+      "url": "https://ultravideo.fi/video/YachtRide_3840x2160_120fps_420_8bit_YUV_RAW.7z",
+      "bytes": 2873242117,
+      "sha256": "f1883db1a72387c58248ef95ae535b7345eb53bf738259780cc516576913115d",
+      "contents": [
+        {
+          "name": "YachtRide.yuv",
+          "sha256": "51a41b70abc5bc29b2b0861cda4bb102208ab913c2a7c78db13eafb1a23e8d86"
+        }
+      ]
+    }
+  ]
+}
