@@ -86,6 +86,7 @@ fields = options["query-gpu"].split(",")
 if "loop" not in options:
     print_line([state["values"].get(field, "0") for field in fields])
     sys.exit()
+fields = [field for field in fields if field != state["not_logged"]]
 print_line(fields)
 for _ in range(state["log_samples"]):
     print_line([state["values"].get(field, "0") for field in fields])
@@ -120,9 +121,13 @@ def write_tools(tools: pathlib.Path, machine: str) -> None:
 
 
 def write_nvidia_smi(directory: pathlib.Path, machine: str, utilization: str = "0",
-                     log_samples: int = 1000, log_ends: bool = False) -> None:
-    """When it logs, it is silent after `log_samples`, or ends if `log_ends`."""
+                     log_samples: int = 1000, log_ends: bool = False,
+                     not_logged: str = "") -> None:
+    """When it logs, it is silent after `log_samples`, or ends if `log_ends`.
+
+    The column `not_logged` is missing in its log.
+    """
     _write_program(directory / "nvidia-smi", _NVIDIA_SMI)
     (directory / "gpu.json").write_text(json.dumps({
         "values": {"name": rc.GPU_NAMES[machine], "utilization.gpu": utilization},
-        "log_samples": log_samples, "log_ends": log_ends}))
+        "log_samples": log_samples, "log_ends": log_ends, "not_logged": not_logged}))

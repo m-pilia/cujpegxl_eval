@@ -3,10 +3,11 @@
 
 """The conditions of timed runs on the machines without locked clocks.
 
-nvidia-smi logs the clocks, the temperature, the power and the reasons for reduced clocks of
-the GPU next to every run. A reduced clock does not invalidate a run, it is part of the
-result; other programs that use the machine do. This module uses the standard library only, so
-that it also works without Bazel.
+nvidia-smi logs the state of the GPU next to every run: always the temperature and the reasons
+for reduced clocks, and the clocks and the power where reading them does not slow down the run.
+A reduced clock does not invalidate a run, it is part of the result; other programs that use
+the machine do. This module uses the standard library only, so that it also works without
+Bazel.
 """
 
 from __future__ import annotations
@@ -23,17 +24,13 @@ import socket
 import subprocess
 import threading
 import time
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Sequence
 
 import run_configuration as rc
 from run_results import ResultsError, RunDisturbed
 
 GPU_LOG = "nvidia_smi.csv"
 
-_LOGGED = ("timestamp", "clocks.sm", "clocks.mem", "temperature.gpu", "power.draw",
-           # A laptop lowers this limit while the CPU needs the power.
-           "enforced.power.limit",
-           "clocks_event_reasons.active", "utilization.gpu", "memory.used")
 _LARGEST_LOG_GAP_SECONDS = 3 * rc.NVIDIA_SMI_INTERVAL_SECONDS
 _LOG_START_TIMEOUT_SECONDS = 20
 
@@ -179,11 +176,23 @@ class ClockRate:
                 "are wrong by that much")
 
 
-class GpuLog:
-    """Logs the state of the GPU to a file while its context is open."""
+def check_gpu_log(path: pathlib.Path, columns: Sequence[str]) -> None:
+    """RunDisturbed unless the log of a GpuLog has exactly `columns`, in every line."""
+    header, *lines = ([value.strip() for value in line.split(",")]
+                      for line in path.read_text().splitlines())
+    # A column with a unit is called "power.draw [W]".
+    if [name.partition(" ")[0] for name in header] != list(columns):
+        raise RunDisturbed(f"nvidia-smi logged {', '.join(header)}, not {', '.join(columns)}")
+    if any(len(line) != len(columns) for line in lines):
+        raise RunDisturbed("the log of nvidia-smi has incomplete lines")
 
-    def __init__(self, path: pathlib.Path) -> None:
+
+class GpuLog:
+    """Logs the given columns of nvidia-smi to a file while its context is open."""
+
+    def __init__(self, path: pathlib.Path, columns: Sequence[str]) -> None:
         self._path = path
+        self._columns = columns
         self._first_sample_or_end = threading.Event()
         # Not the times that nvidia-smi logs: they follow the wall clock, which can be set.
         self._times: list[float] = []
@@ -191,8 +200,9 @@ class GpuLog:
     def __enter__(self) -> None:
         # Ends with this program, however that ends.
         self._logger = subprocess.Popen(
-            ["setpriv", "--pdeathsig", "TERM", _nvidia_smi(), f"--query-gpu={','.join(_LOGGED)}",
-             "--format=csv", f"--loop={rc.NVIDIA_SMI_INTERVAL_SECONDS}"],
+            ["setpriv", "--pdeathsig", "TERM", _nvidia_smi(),
+             f"--query-gpu={','.join(self._columns)}", "--format=csv",
+             f"--loop={rc.NVIDIA_SMI_INTERVAL_SECONDS}"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
         self._reader = threading.Thread(target=self._copy)
         self._reader.start()
@@ -229,3 +239,4 @@ class GpuLog:
         gap = max(later - earlier for earlier, later in itertools.pairwise(times))
         if gap > _LARGEST_LOG_GAP_SECONDS:
             raise RunDisturbed(f"nvidia-smi logged nothing for {gap:.1f} s")
+        check_gpu_log(self._path, self._columns)

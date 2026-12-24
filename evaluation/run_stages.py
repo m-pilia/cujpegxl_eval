@@ -155,9 +155,15 @@ class StageRunner:
                     scoring.read_scores(result, runs[0].frames, documents, self.inputs)
                 else:
                     run_results.read_run(result, runs[0], stage, self.machine)
+                if stage.kind is Kind.TIMED:
+                    timing_conditions.check_gpu_log(result / timing_conditions.GPU_LOG,
+                                                    self._gpu_log_columns(runs[0]))
             except RunRejected as error:
                 raise ResultsError(f"{result} is not a result of the stage as it is now: {error}"
                                    ) from error
+
+    def _gpu_log_columns(self, run: benchmark_runs.Run) -> tuple[str, ...]:
+        return rc.nvidia_smi_columns(run.encoder.codec, self.machine)
 
     def _encode(self, run: benchmark_runs.Run, stage: Stage, work: pathlib.Path) -> RunDocument:
         log = work / "program.log"
@@ -166,9 +172,10 @@ class StageRunner:
         if stage.kind is not Kind.TIMED:
             arguments.append(f"--save-dir={work}")
         status = self.programs.run(run.program, arguments, self.inputs, log,
-                                   self.results.lock_file())
+                                   self.results.lock_file(), run.encoder.environment)
         if status != 0:
             raise RunRejected(f"the program ended with status {status}, see {log.name}")
+        run_results.record_environment(work, run)
         document = run_results.read_run(work, run, stage, self.machine)
         self.results.require_same("origin", {"host": document.host,
                                              "build_stamp": document.build_stamp})
@@ -191,7 +198,8 @@ class StageRunner:
         with self.results.new(result) as work:
             clock = timing_conditions.ClockRate()
             others = timing_conditions.OtherPrograms(self.proc_stat)
-            with timing_conditions.GpuLog(work / timing_conditions.GPU_LOG):
+            with timing_conditions.GpuLog(work / timing_conditions.GPU_LOG,
+                                          self._gpu_log_columns(run)):
                 self._encode(run, stage, work)
             cpu_share = others.cpu_share()
             (work / "conditions.json").write_text(json.dumps(

@@ -11,7 +11,8 @@
   comparison           files of the timed frames that show whether libjxl and gjxl write
                        practically the same files on the Orin as elsewhere
   round_1, round_2...  the timed runs, in shuffled order
-  real_time            the replays in real time on the Orin
+  real_time_RESOLUTION_FPSfps
+                       the replays in real time on the Orin at a resolution and frame rate
   ablation_VARIANT     the files of a modified cujpegxl
   CODEC_eEFFORT        all files of the timed frames of libjxl or gjxl at an effort, needed
                        only for the efforts that fail the comparison between the machines
@@ -59,6 +60,10 @@ def effort_stage_name(codec: str, effort: int) -> str:
     return f"{codec}_e{effort}"
 
 
+def real_time_name(target: rc.RealTimeTarget) -> str:
+    return f"real_time_{target.resolution}_{target.fps}fps"
+
+
 def _efforts(codec: str, efforts: Iterable[int]) -> list[Encoder]:
     return [Encoder(codec, {"effort": effort}) for effort in efforts]
 
@@ -101,8 +106,8 @@ def _round(machine: str, inputs_dir: pathlib.Path, index: int) -> Stage:
     return Stage(Kind.TIMED, rounds[index])
 
 
-def _real_time(inputs_dir: pathlib.Path) -> Stage:
-    return Stage(Kind.REAL_TIME, benchmark_runs.real_time_runs(inputs_dir))
+def _real_time(inputs_dir: pathlib.Path, target: rc.RealTimeTarget) -> Stage:
+    return Stage(Kind.REAL_TIME, benchmark_runs.real_time_runs(inputs_dir, target))
 
 
 def stages(machine: str, inputs_dir: pathlib.Path) -> dict[str, Callable[[], Stage]]:
@@ -126,7 +131,8 @@ def stages(machine: str, inputs_dir: pathlib.Path) -> dict[str, Callable[[], Sta
             "uvg_f": saving(TIMED_FRAMES, [cujpegxl]),
             "comparison": functools.partial(_comparison, inputs_dir),
             **rounds,
-            "real_time": functools.partial(_real_time, inputs_dir),
+            **{real_time_name(target): functools.partial(_real_time, inputs_dir, target)
+               for target in rc.REAL_TIME_TARGETS},
             **{f"ablation_{variant}": saving("clic", [cujpegxl], variant)
                for variant in rc.ABLATION_VARIANTS},
             **repeated,

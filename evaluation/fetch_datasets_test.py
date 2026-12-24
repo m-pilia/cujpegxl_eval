@@ -189,7 +189,7 @@ class FetchDatasetTest(unittest.TestCase):
 class RangeTest(unittest.TestCase):
 
     def test_share_of_luma_decides_the_range(self) -> None:
-        low, high = rc.LIMITED_LUMA_RANGE
+        low, high = 15, 236
         allowed = int(2 * fd.LUMA_BYTES * rc.MAX_SHARE_OUTSIDE_LIMITED_RANGE)
         with tempfile.TemporaryDirectory() as temporary:
             directory = pathlib.Path(temporary)

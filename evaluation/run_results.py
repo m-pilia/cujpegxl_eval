@@ -64,6 +64,14 @@ def read_build_stamp(metadata: dict) -> dict[str, str]:
     return stamp
 
 
+def record_environment(directory: pathlib.Path, run: benchmark_runs.Run) -> None:
+    """Add the environment variables of the program to its document, which does not show them."""
+    path = directory / RUN_DOCUMENT
+    document = json.loads(path.read_text())
+    document["metadata"]["environment"] = dict(run.encoder.environment)
+    path.write_text(json.dumps(document, indent=2) + "\n")
+
+
 def read_run(directory: pathlib.Path, run: benchmark_runs.Run, stage: experiment_stages.Stage,
              machine: str) -> RunDocument:
     """The document in `directory`; RunRejected unless it is `run`, complete, on `machine`."""
@@ -73,6 +81,8 @@ def read_run(directory: pathlib.Path, run: benchmark_runs.Run, stage: experiment
     build = stamp.get("STABLE_CUJPEGXL_VARIANT", experiment_stages.PRODUCTION)
     if build != stage.build:
         raise RunRejected(f"the program is a build of {build}, not of {stage.build}")
+    if metadata.get("environment") != run.encoder.environment:
+        raise RunRejected("the program had other environment variables")
     arguments = [argument for argument in metadata["command"][1:]
                  if not argument.startswith(_LOCATION_OPTIONS)]
     if arguments != [*run.options, *(file.path for file in run.files)]:

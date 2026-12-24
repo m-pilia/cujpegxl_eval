@@ -229,6 +229,7 @@ py_test(
     size = "small",
     srcs = ["timing_conditions_test.py"],
     deps = [
+        ":run_results",
         ":timing_conditions",
     ],
 )
@@ -312,6 +313,7 @@ py_library(
     srcs = ["compare_machines.py"],
     imports = ["."],
     deps = [
+        ":benchmark_runs",
         ":experiment_stages",
         ":run_configuration",
         ":run_results",

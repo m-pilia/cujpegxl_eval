@@ -78,7 +78,7 @@ Every file is checked, also when it is already there. If the program is interrup
 
 The checksums of JPEG AI are those that its repository publishes. The sources of CLIC and UVG publish none, so theirs are those of the files as downloaded in December 2026.
 
-The UVG files do not state whether their samples have the limited or the full range. The program measures the share of luma samples outside the limited range and records it, with the range that follows from it, in `uvg/range.json`.
+The UVG files do not state whether their samples have the limited or the full range. The program measures the share of luma samples outside the limited range and records it, with the range that follows from it, in `uvg/range.json`. It allows one code more on each side, because some sequences have their white clipped at 236, one above the limit.
 
 ## Inputs of the experiments
 
@@ -100,7 +100,7 @@ python3 evaluation/write_orin_manifest.py --inputs $INPUTS --out-dir $MANIFEST
 
 This groups the runs into stages, which `--help` lists, and gives each run its command line. The timed runs of `round_1` to `round_5` are in a shuffled order that is always the same. Of the inputs, only the `manifest.json` files are needed here.
 
-Copy to the Jetson: the manifest; the inputs `clic`, `jpeg_ai`, `uvg_f_2160p`, `uvg_f_1080p`, `uvg_r` and `noise`; `evaluation/run_orin_stages.sh` and `evaluation/orin_conditions.sh`, into one directory; and `$BUILDS`. Then run the stages there, detached from the terminal:
+Copy to the Jetson: the manifest; the inputs `clic` and `jpeg_ai`, and `uvg_f`, `uvg_r` and `noise` in both resolutions; `evaluation/run_orin_stages.sh` and `evaluation/orin_conditions.sh`, into one directory; and `$BUILDS`. Then run the stages there, detached from the terminal:
 
 ```sh
 setsid ./run_orin_stages.sh $MANIFEST $BUILDS $INPUTS $RESULTS round_1 < /dev/null >> round_1.log 2>&1 &
@@ -108,18 +108,26 @@ setsid ./run_orin_stages.sh $MANIFEST $BUILDS $INPUTS $RESULTS round_1 < /dev/nu
 
 Every complete run has a directory `$RESULTS/<stage>/<run>` with its run document, the output of the program and, depending on the stage, its bitstreams, or the measurement conditions and the log of `tegrastats`. After an interruption, start the same command again: it continues with the first run that is not complete. The log then shows which run was cut. The results of one directory all come from the same manifest and the same programs, and every program must have the stamp of the build that its directory names; otherwise the program stops with an error. When the disk is nearly full, it stops with status 3; copy the bitstreams elsewhere, delete them but not their directories, and start it again.
 
-Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a machine that does nothing else. Before and after every timed run, the program checks the power mode, the CPU and GPU clocks, the counters of clock changes and of over-current events, and that the CPU and the GPU are idle. It stops with an error if they are not as `evaluation/run_configuration.py` says, and keeps the run in question in `$RESULTS/rejected`. It never changes a setting. It does not notice another program that starts and ends during a run; the logs of `tegrastats` show the load of every core and of the GPU.
+Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a machine that does nothing else. Before and after every timed run, the program checks the power mode, the CPU and GPU clocks, the counters of clock changes and of over-current events, and that the CPU and the GPU are idle. It stops with an error if they are not as `evaluation/run_configuration.py` says, and keeps the run in question in `$RESULTS/rejected`. It never changes a setting. It does not notice another program that starts and ends during a run. The logs of `tegrastats`, which show the load of every core and of the GPU, reveal one that uses a core for a few seconds: `MAX_OTHER_LOAD_CORES` in `evaluation/run_configuration.py` says how much load above the program's own, whose CPU time is in the run document, means that a run was disturbed, and for which runs this does not hold.
 
 Copying files or logging in during a timed run disturbs it. To copy the results of each round as soon as it ends, start the rounds one by one. `flock $RESULTS/.lock true` waits for the end without using the CPU.
 
 ### Replay in real time
 
-The stage `real_time` replays 3840x2160 frames at 30 frames per second for 10 minutes per configuration, after a warm-up of 10 s at the same pace. `real_time_bench` holds the frames in pinned host memory and releases one per frame period, on a schedule that never moves. If one of its input buffers on the GPU is free at that moment, it copies the frame there and encodes it; otherwise the frame is dropped. There is one input buffer more than the pipeline depth, and a buffer is free again when the encoder signals that it has read it.
+Three stages replay frames for 10 minutes per run, after a warm-up of 10 s at the same pace:
 
-The runs come in this order:
+| Stage | Frames | Frames per second |
+|---|---|---|
+| `real_time_2160p_30fps` | 3840x2160 | 30 |
+| `real_time_1080p_60fps` | 1920x1080 | 60 |
+| `real_time_1080p_120fps` | 1920x1080 | 120 |
 
-1. The video at distance 1.0 with the pipeline depths 1, 2 and 3.
-2. The video at distances 0.5 and 3.0, and uniform noise at distance 0.5, with the smallest depth that dropped no frame in the first runs, or with depth 3 if all of them did. The driver chooses it and writes it to the log.
+`real_time_bench` holds the frames in pinned host memory and releases one per frame period, on a schedule that never moves. If one of its input buffers on the GPU is free at that moment, it copies the frame there and encodes it; otherwise the frame is dropped. There is one input buffer more than the pipeline depth, and a buffer is free again when the encoder signals that it has read it.
+
+The runs of a stage come in this order:
+
+1. The video at distance 1.0 with the pipeline depths 1, 2 and 3. The smallest depth that drops no frame here, or 3 if all of them do, is used in step 2. The driver chooses it for each stage and writes it to the log.
+2. The video at distances 0.5 and 3.0, and uniform noise at distance 0.5. At 120 frames per second, the video at distance 1.0 comes before them, two more times: a frame takes nearly as long as the frame period there, so the number of late frames differs between equal runs.
 3. The video, only copied to the GPU while the encoder is idle: the power, CPU time and GPU use of the replay itself.
 
 They obey the same rules as the timed runs. The run document has one row, which leaves out the warm-up:
@@ -147,7 +155,7 @@ cujpegxl simplifies several computations of libjxl to run fast on a GPU. To meas
 | `A2` | The transform size is chosen by a simplified cost of the luma channel | libjxl's cost of all three channels, for the same candidates: DCT8, DCT16 and DCT32 at multiples of their size |
 | `A3` | The erosion of the masking field stops at the borders of 32x32 tiles | Erosion over the whole plane |
 | `A4` | Adaptive quantization in half precision, with approximate divisions and roots | Single precision, with exact divisions and roots |
-| `A5` | Conversion to XYB with the GPU's approximate logarithm and exponential | The `log2f`, `exp2f` and `cbrtf` of the CUDA math library |
+| `A5` | Conversion to XYB with the GPU's approximate logarithm and exponential | The `powf` and `cbrtf` of the CUDA math library |
 | `A6` | DCTs on the tensor cores, and coefficients in half precision | DCTs and coefficients in single precision |
 | `A6b` | The X and B planes and their sharpening filter in half precision | Single precision |
 | `A7` | The median of the quantization field and its median absolute deviation come from a histogram | Exact values, from sorting |
@@ -179,12 +187,23 @@ To stop it, end its process group, whose number is in the first line of the log:
 
 `uvg_v` handles one encoder and sequence at a time: it encodes the sequence at all rate settings, scores the files, and deletes them. The other stages keep their files.
 
+### Heap of libjxl
+
+libjxl allocates its working memory anew for every image. By default, glibc returns most of it to the system in between, and the page faults of getting it back make up as much as 43% of the encode time at low efforts. All machines therefore time libjxl twice:
+
+| In the name of the run | Heap | Distances |
+|---|---|---|
+| `heap=kept` | glibc keeps all memory, through the environment variable `GLIBC_TUNABLES` | those of the other encoders |
+| `heap=default` | glibc's default | 1.0 |
+
+Both kinds are in the same shuffled rounds. `metadata.environment` of every run document has the variables that the drivers set for the program; it is empty for all other runs. The drivers remove such settings from their own environment first. The setting does not change the files.
+
 ### Timed runs
 
-Use the machine for nothing else during the rounds; `run_stages.py` and `score_stages.py` start no other stages there until a round ends. The clocks are not locked. Next to every timed run, `nvidia-smi` logs once per second the clocks, the temperature, the power and the reasons for reduced clocks. A run with reduced clocks is valid; its log shows them. A run is rejected, and repeated up to two times, if
+Use the machine for nothing else during the rounds; `run_stages.py` and `score_stages.py` start no other stages there until a round ends. The clocks are not locked. Next to every timed run, `nvidia-smi` logs once per second the clocks, the temperature, the power and the reasons for reduced clocks. Next to libjxl on the RTX 5060, it logs only the temperature and the reasons: reading the clocks and the power of this laptop's GPU slows libjxl down. A run with reduced clocks is valid; its log shows them. A run is rejected, and repeated up to two times, if
 
 - other programs used more than 5% of the CPU time during the run, or use the CPU or the GPU after it;
-- the log of `nvidia-smi` has a gap of more than 3 s or ends early;
+- the log of `nvidia-smi` has a gap of more than 3 s, ends early or does not have the columns of such a run;
 - `nvidia-smi` fails, or the kernel, the driver, the power limit or the CPU frequency settings change;
 - the clock that measures the encodes ran more than 0.1% faster or slower than the hardware clock. The kernel adjusts its rate to follow a time server. Two services that set the time against each other, which can happen under WSL2, distort it by several percent.
 

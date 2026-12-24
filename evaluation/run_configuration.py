@@ -41,8 +41,9 @@ STILL_IMAGE_COLOUR = ColourDescription(matrix="bt709", range="full", siting="cen
 VIDEO_COLOUR = ColourDescription(matrix="bt709", range="limited", siting="left")
 
 # A sequence is treated as full range if more than this share of its luma samples lies
-# outside the limited range.
-LIMITED_LUMA_RANGE = (16, 235)
+# outside the limited range, 16 to 235, widened by one code on each side: some sequences have
+# their white clipped at 236.
+LIMITED_LUMA_RANGE = (15, 236)
 MAX_SHARE_OUTSIDE_LIMITED_RANGE = 0.01
 
 # 36 MP and more, which gjxl cannot encode at effort 7 and above in 8 GB of GPU memory.
@@ -163,17 +164,46 @@ def timed_run(codec: str, machine: str) -> TimedRun:
     return _LONG_RUN
 
 
+# By default, the C library returns most of libjxl's memory to the system after every encode,
+# and the page faults of getting it back make up as much as 43% of the encode time at low
+# efforts. libjxl is therefore timed with a heap that keeps its memory, and, at fewer
+# distances, with the default one. The environment variables that make the difference:
+KEPT_HEAP = "kept"
+DEFAULT_HEAP = "default"
+HEAPS = {
+    KEPT_HEAP: {"GLIBC_TUNABLES":
+                f"glibc.malloc.trim_threshold={2**64 - 1}:glibc.malloc.mmap_max=0"},
+    DEFAULT_HEAP: {},
+}
+DEFAULT_HEAP_DISTANCES = (1.0,)
+
+
 # NVENC in inter mode times every sequence once, after this untimed phase and after the
 # untimed encodes of the first frames of the sequence.
 NVENC_INTER_UNTIMED_SECONDS = 10
 NVENC_INTER_UNTIMED_SEQUENCE_FRAMES = 30
 
 
-# Real-time replay on the Orin. The smallest of the pipeline depths that drops no frame of the
-# video at the first distance, or the largest if all do, is used for the further inputs and
-# distances.
+# Real-time replay on the Orin. For each target, the smallest of the pipeline depths that drops
+# no frame of the video at the first distance, or the largest if all do, is used for the further
+# inputs and distances.
 
-REAL_TIME_FPS = 30
+@dataclasses.dataclass(frozen=True)
+class RealTimeTarget:
+    resolution: str
+    fps: int
+    # Runs of the video at the first distance and the chosen depth, with the one that the depth
+    # was chosen from.
+    runs_at_chosen_depth: int = 1
+
+
+REAL_TIME_TARGETS = (
+    RealTimeTarget("2160p", 30),
+    RealTimeTarget("1080p", 60),
+    # The latency is close to the frame period, so the number of late frames differs between
+    # equal runs.
+    RealTimeTarget("1080p", 120, runs_at_chosen_depth=3),
+)
 REAL_TIME_UNTIMED_SECONDS = 10
 REAL_TIME_TIMED_SECONDS = 600
 REAL_TIME_INPUT = "uvg_r"
@@ -186,7 +216,34 @@ REAL_TIME_TEGRASTATS_INTERVAL_MS = 100
 # Conditions of the timed runs.
 
 NVIDIA_SMI_INTERVAL_SECONDS = 1
+# Columns of the log of nvidia-smi.
+_ALWAYS_LOGGED = ("timestamp", "temperature.gpu", "clocks_event_reasons.active")
+_LOGGED_ALSO = ("clocks.current.sm", "clocks.current.memory", "power.draw",
+                # A laptop lowers this limit while the CPU needs the power.
+                "enforced.power.limit",
+                "utilization.gpu", "memory.used")
+
+
+def nvidia_smi_columns(codec: str, machine: str) -> tuple[str, ...]:
+    """What is logged next to the timed runs of a codec."""
+    # Reading clocks or power of the laptop's GPU slows down libjxl, which does not use the GPU.
+    if codec == "libjxl" and machine == RTX_5060:
+        return _ALWAYS_LOGGED
+    return (*_ALWAYS_LOGGED, *_LOGGED_ALSO)
+
+
 TEGRASTATS_INTERVAL_MS = 250
+
+# Another program disturbed a run on the Orin if, over a window of this length inside the
+# measured time, or over all of a shorter measured time, the mean load of the CPU cores in the
+# log of tegrastats exceeds the program's own mean load by more than this many cores.
+# Undisturbed runs reach 0.34 cores, and 0.43 if they last less than 1 s. With one core busy for
+# 3 s, it was 0.78 cores or more, and 0.56 next to libjxl from effort 5 on, which itself uses
+# nearly all cores.
+# The limit is not valid for libjxl at effort 7 and 3840x2160: its own load changes so much within
+# an encode of 2 to 3 s that undisturbed runs reach 0.53 cores at distance 1.0 and 1.23 at 4.0.
+OTHER_LOAD_WINDOW_SECONDS = 2
+MAX_OTHER_LOAD_CORES = 0.45
 
 # The state of the Orin during timed runs; the clocks are locked.
 ORIN_POWER_MODE = "15W"

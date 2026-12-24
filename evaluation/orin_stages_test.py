@@ -14,16 +14,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import experiment_stages
 import run_configuration as rc
 import testing_inputs
 import write_orin_manifest
 
-# Records its command and writes its results like the benchmark programs, with the stamp of
-# the build that its directory is named after, or that in "stamp". A timed run lasts until
-# tegrastats has logged a sample. A real-time run drops the frames that "dropped_at_depth_DEPTH"
-# says, or none. The hook runs before the results are written.
+# Records its command and the settings of its heap, and writes its results like the benchmark
+# programs, with the stamp of the build that its directory is named after, or that in "stamp". A
+# timed run lasts until tegrastats has logged a sample. A real-time run drops the frames that
+# "dropped_at_FPS_DEPTH" says, or none. The hook runs before the results are written.
 PROGRAM = """#!/usr/bin/env bash
 set -eu
 for argument in "$@"; do
@@ -31,9 +32,11 @@ for argument in "$@"; do
         --output=*) output=${argument#*=} ;;
         --save-dir=*) save_dir=${argument#*=} ;;
         --pipeline-depth=*) depth=${argument#*=} ;;
+        --fps=*) fps=${argument#*=} ;;
     esac
 done
 echo "$0 $*" >> "$STATE/commands"
+env | grep -E '^(GLIBC_TUNABLES|MALLOC_)' > "$STATE/heap" || true
 if [[ -f $STATE/hook ]]; then . "$STATE/hook"; fi
 if [[ -n ${save_dir:-} ]]; then
     echo bitstream > "$save_dir/frame.jxl"
@@ -42,6 +45,7 @@ elif [[ $0 != */real_time_bench ]]; then
 fi
 build=$(basename "$(dirname "$0")")
 {
+    printf '{\\n  "metadata": {\\n'
     if [[ -f $STATE/stamp ]]; then
         cat "$STATE/stamp"
     else
@@ -49,7 +53,7 @@ build=$(basename "$(dirname "$0")")
         [[ $build == production ]] || echo "\\"STABLE_CUJPEGXL_VARIANT\\": \\"$build\\""
     fi
     if [[ $0 == */real_time_bench ]]; then
-        dropped=$(cat "$STATE/dropped_at_depth_$depth" 2> /dev/null || echo 0)
+        dropped=$(cat "$STATE/dropped_at_${fps}_$depth" 2> /dev/null || echo 0)
         echo "      \\"dropped_frames\\": $dropped,"
     fi
 } > "$output"
@@ -76,6 +80,8 @@ DF = """#!/usr/bin/env bash
 echo Avail
 cat "$STATE/free_bytes"
 """
+
+REAL_TIME = "real_time_2160p_30fps"
 
 RUN_ORIN_STAGES = pathlib.Path(sys.argv.pop(1)).resolve()
 
@@ -116,16 +122,20 @@ class OrinStagesTest(unittest.TestCase):
     def _set_state(self, name: str, text: str) -> None:
         (self.state / name).write_text(f"{text}\n")
 
+    def _set_dropped_frames(self, pipeline_depth: int, frames: object, fps: int = 30) -> None:
+        self._set_state(f"dropped_at_{fps}_{pipeline_depth}", str(frames))
+
     def _set_conditions(self, power_mode: str = rc.ORIN_POWER_MODE) -> None:
         self._set_state("conditions", f"power_mode={power_mode}\n"
                         f"cpu_clocks_khz={rc.ORIN_CPU_CLOCK_KHZ}\n"
                         f"gpu_clocks_hz={rc.ORIN_GPU_CLOCK_HZ}\n"
                         "throttling=none\ncpu_clock_changes=8 44")
 
-    def _keep_runs(self, stage: str, count: int) -> list[str]:
-        """Shorten a stage to its first runs; returns their names."""
+    def _keep_runs(self, stage: str, count: int, name: str = "") -> list[str]:
+        """Shorten a stage to its first runs with `name` in their names; returns these."""
         path = self.root / "manifest" / f"{stage}.tsv"
-        lines = path.read_text().splitlines(keepends=True)[:count]
+        lines = [line for line in path.read_text().splitlines(keepends=True)
+                 if name in line.split("\t")[1]][:count]
         path.write_text("".join(lines))
         return [line.split("\t")[1] for line in lines]
 
@@ -160,8 +170,22 @@ class OrinStagesTest(unittest.TestCase):
                              {"run.json", "program.log", "conditions.txt", "tegrastats.log"})
         first = (self.root / "manifest" / "round_1.tsv").read_text().splitlines()[0].split("\t")
         self.assertEqual(self._commands()[0], " ".join(
-            [str(self.root / "builds" / first[2] / first[3]), *first[4:],
+            [str(self.root / "builds" / first[2] / first[4]), *first[5:],
              f"--output={self.results / 'running' / 'run.json'}"]))
+
+    def test_only_the_runs_with_a_kept_heap_get_and_record_its_setting(self) -> None:
+        inherited = {"MALLOC_TOP_PAD_": "1", "GLIBC_TUNABLES": "glibc.malloc.arena_max=1"}
+        [(name, value)] = rc.HEAPS["kept"].items()
+        for run, variables, record in (
+                ("libjxl_effort=2_heap=kept", f"{name}={value}\n", f'{{"{name}": "{value}"}}'),
+                ("libjxl_effort=2_heap=default", "", "{}"), ("gjxl_effort=2", "", "{}")):
+            with self.subTest(run), mock.patch.dict(os.environ, inherited):
+                self.setUp()
+                [run_name] = self._keep_runs("round_1", 1, run)
+                self.assertEqual(self._run("round_1").returncode, 0)
+                self.assertEqual((self.state / "heap").read_text(), variables)
+                document = (self.results / "round_1" / run_name / "run.json").read_text()
+                self.assertIn(f'{{\n  "metadata": {{\n    "environment": {record},\n', document)
 
     def test_saving_stage_uses_the_build_of_the_variant(self) -> None:
         names = self._keep_runs("ablation_A6b", 2)
@@ -268,16 +292,16 @@ class OrinStagesTest(unittest.TestCase):
         self.assertEqual(len(self._commands()), 1)
 
     def test_real_time_stage_leaves_document_and_conditions_of_every_run(self) -> None:
-        result = self._run("real_time")
+        result = self._run(REAL_TIME)
         self.assertEqual(result.returncode, 0, result.stdout)
-        lines = (self.root / "manifest" / "real_time.tsv").read_text().splitlines()
-        self.assertEqual(self._complete("real_time"), {line.split("\t")[1] for line in lines})
-        for run in (self.results / "real_time").iterdir():
+        lines = (self.root / "manifest" / f"{REAL_TIME}.tsv").read_text().splitlines()
+        self.assertEqual(self._complete(REAL_TIME), {line.split("\t")[1] for line in lines})
+        for run in (self.results / REAL_TIME).iterdir():
             self.assertEqual({path.name for path in run.iterdir()},
                              {"run.json", "program.log", "conditions.txt"})
         self.assertEqual(self._commands()[0], " ".join(
             [str(self.root / "builds" / "production" / "real_time_bench"),
-             *lines[0].split("\t")[4:], f"--output={self.results / 'running' / 'run.json'}"]))
+             *lines[0].split("\t")[5:], f"--output={self.results / 'running' / 'run.json'}"]))
 
     def test_further_replays_use_the_smallest_depth_that_drops_no_frame_or_the_largest(
             self) -> None:
@@ -285,24 +309,34 @@ class OrinStagesTest(unittest.TestCase):
                                 ((18000, 9, 1), "3"), ((3, 0, 7), "2")):
             with self.subTest(dropped=dropped):
                 for depth, frames in enumerate(dropped, start=1):
-                    self._set_state(f"dropped_at_depth_{depth}", str(frames))
-                self.assertEqual(self._run("real_time").returncode, 0)
+                    self._set_dropped_frames(depth, frames)
+                self.assertEqual(self._run(REAL_TIME).returncode, 0)
                 self.assertEqual(self._replayed_depths(),
                                  ["1", "2", "3", chosen, chosen, chosen, "1"])
                 shutil.rmtree(self.results)
                 (self.state / "commands").unlink()
 
+    def test_every_target_has_its_own_depth_from_its_first_runs(self) -> None:
+        self._set_dropped_frames(1, 5, fps=60)
+        # In the second run at the depth that was chosen.
+        self._set_state("hook", '[[ $(wc -l < "$STATE/commands") != 4 ]] || '
+                        'echo 5 > "$STATE/dropped_at_120_1"')
+        result = self._run("real_time_1080p_120fps", "real_time_1080p_60fps")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self._replayed_depths(), ["1", "2", "3", "1", "1", "1", "1", "1", "1",
+                                                   "1", "2", "3", "2", "2", "2", "1"])
+
     def test_the_chosen_depth_is_the_same_after_an_interruption(self) -> None:
-        self._set_state("dropped_at_depth_1", "5")
+        self._set_dropped_frames(1, 5)
         self._set_state("hook", '[[ $(wc -l < "$STATE/commands") != 5 ]] || kill -KILL $PPID $$')
-        self.assertNotEqual(self._run("real_time").returncode, 0)
-        self.assertEqual(self._run("real_time").returncode, 0)
+        self.assertNotEqual(self._run(REAL_TIME).returncode, 0)
+        self.assertEqual(self._run(REAL_TIME).returncode, 0)
         self.assertEqual(self._replayed_depths(), ["1", "2", "3", "2", "2", "2", "2", "1"])
 
     def test_chooses_no_depth_without_the_number_of_dropped_frames(self) -> None:
-        self._set_state("dropped_at_depth_2", "unknown")
-        self._set_state("dropped_at_depth_1", "1")
-        result = self._run("real_time")
+        self._set_dropped_frames(1, 1)
+        self._set_dropped_frames(2, "unknown")
+        result = self._run(REAL_TIME)
         self.assertEqual(result.returncode, 1)
         self.assertIn("has no number of dropped frames", result.stdout)
         self.assertEqual(self._replayed_depths(), ["1", "2", "3"])
@@ -313,14 +347,14 @@ class OrinStagesTest(unittest.TestCase):
             with self.subTest(name):
                 before = (self.state / name).read_text()
                 self._set_state(name, value)
-                result = self._run("real_time")
+                result = self._run(REAL_TIME)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stdout)
                 self.assertEqual(self._commands(), [])
                 (self.state / name).write_text(before)
         self._set_state("hook", 'echo 30 > "$STATE/gpu_load"')
-        self.assertEqual(self._run("real_time").returncode, 1)
-        self.assertEqual(self._complete("real_time"), set())
+        self.assertEqual(self._run(REAL_TIME).returncode, 1)
+        self.assertEqual(self._complete(REAL_TIME), set())
         [reason] = self._rejected_reasons()
         self.assertIn("another program used", reason)
 

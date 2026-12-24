@@ -12,8 +12,8 @@ is the one that fetch_datasets.py found.
   jpeg_ai                    4:2:0, and RGB from the 4:2:0 signal
   uvg_f_2160p, uvg_f_1080p   the timed frame of each sequence: 4:2:0, and RGB from it
   uvg_v_2160p, uvg_v_1080p   the first frames of each sequence: 4:2:0
-  uvg_r                      the frames replayed in real time, sequence by sequence: 4:2:0
-  noise                      uniform RGB noise: 4:2:0
+  uvg_r_2160p, uvg_r_1080p   the frames replayed in real time, sequence by sequence: 4:2:0
+  noise_2160p, noise_1080p   uniform RGB noise, generated at this resolution: 4:2:0
 
 An input that is present and complete is kept.
 """
@@ -56,15 +56,21 @@ INPUTS = (
     Input("uvg_f_1080p", "uvg", "1080p", ("nv12", "rgb"), _TIMED_FRAME),
     Input("uvg_v_2160p", "uvg", "native", ("nv12",), (0, rc.VIDEO_FRAMES)),
     Input("uvg_v_1080p", "uvg", "1080p", ("nv12",), (0, rc.VIDEO_FRAMES)),
-    Input("uvg_r", "uvg", "native", ("nv12",), (0, rc.REAL_TIME_VIDEO_FRAMES)),
-    Input("noise", "noise", "2160p", ("nv12",)),
+    Input("uvg_r_2160p", "uvg", "native", ("nv12",), (0, rc.REAL_TIME_VIDEO_FRAMES)),
+    Input("uvg_r_1080p", "uvg", "1080p", ("nv12",), (0, rc.REAL_TIME_VIDEO_FRAMES)),
+    Input("noise_2160p", "noise", "native", ("nv12",)),
+    Input("noise_1080p", "noise", "native", ("nv12",)),
 )
+_NOISE_SIZES = {
+    "noise_2160p": (fetch_datasets.VIDEO_WIDTH, fetch_datasets.VIDEO_HEIGHT),
+    "noise_1080p": (fetch_datasets.VIDEO_WIDTH // 2, fetch_datasets.VIDEO_HEIGHT // 2),
+}
 
 
-def write_noise(directory: pathlib.Path) -> dict[str, str]:
+def write_noise(directory: pathlib.Path, width: int, height: int) -> dict[str, str]:
     """Write the noise frames as PNG images; the sha256 of each file."""
     generator = np.random.default_rng(rc.NOISE_SEED)
-    shape = (fetch_datasets.VIDEO_HEIGHT, fetch_datasets.VIDEO_WIDTH, 3)
+    shape = (height, width, 3)
     checksums = {}
     for index in range(rc.NOISE_FRAMES):
         path = directory / f"noise_{index}.png"
@@ -167,9 +173,10 @@ def main(argv: list[str] | None = None) -> int:
         for item in selected:
             directory = root / item.dataset
             ranges = {}
-            if item.dataset == "noise":
-                directory = pathlib.Path(noise_dir)
-                checksums["noise"] = write_noise(directory)
+            if item.name in _NOISE_SIZES:
+                directory = pathlib.Path(noise_dir) / item.name
+                directory.mkdir()
+                checksums["noise"] = write_noise(directory, *_NOISE_SIZES[item.name])
             elif item.frames is not None:
                 ranges = fetch_datasets.read_ranges(directory)
             prepared = prepare(item, directory, checksums[item.dataset], ranges,

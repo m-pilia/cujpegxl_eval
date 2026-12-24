@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import json
 import os
 import pathlib
 import signal
@@ -229,13 +230,17 @@ class TimedStagesTest(StagesTest):
         self.proc_stat = self.root / "stat"
         self.proc_stat.write_text(_IDLE_CPU)
 
-    def _time(self, count: int = 1) -> list[str]:
-        """Run the first runs of a round; returns their names."""
-        stage = experiment_stages.stages(rc.RTX_5060, self.inputs)["round_1"]()
-        stage = dataclasses.replace(stage, runs=stage.runs[:count])
+    def _time(self, count: int = 1, machine: str = rc.RTX_5060,
+              encoders: tuple[str, ...] = ("",)) -> list[str]:
+        """Run the first runs of a round of each encoder, by their names; returns the names."""
+        stage = experiment_stages.stages(machine, self.inputs)["round_1"]()
+        stage = dataclasses.replace(
+            stage, runs=[run for encoder in encoders
+                         for run in [run for run in stage.runs
+                                     if run.name.startswith(encoder)][:count]])
         with (run_results.ResultsDirectory(self.results) as results,
               contextlib.redirect_stdout(io.StringIO())):
-            runner = run_stages.StageRunner(rc.RTX_5060, self.inputs, None, Programs(self.tools),
+            runner = run_stages.StageRunner(machine, self.inputs, None, Programs(self.tools),
                                             results, self.proc_stat, idle_timeout_seconds=0)
             runner.check("round_1", stage)
             runner.run("round_1", stage)
@@ -251,6 +256,52 @@ class TimedStagesTest(StagesTest):
             self.assertEqual({path.name for path in (self.results / "round_1" / name).iterdir()},
                              {"run.json", "conditions.json", "nvidia_smi.csv"})
 
+    def test_what_is_logged_depends_on_the_encoder_and_the_machine(self) -> None:
+        light = {"timestamp", "temperature.gpu", "clocks_event_reasons.active"}
+        for machine in (rc.RTX_5060, rc.GTX_1080_TI):
+            with self.subTest(machine):
+                self.setUp()
+                self._use_machine(machine)
+                for name in self._time(1, machine, ("libjxl", "gjxl", "cujpegxl", "nvjpeg")):
+                    log = self.results / "round_1" / name / "nvidia_smi.csv"
+                    columns = set(log.read_text().splitlines()[0].split(", "))
+                    if machine == rc.RTX_5060 and name.startswith("libjxl"):
+                        self.assertEqual(columns, light)
+                    else:
+                        self.assertLess(light | {"clocks.current.sm", "power.draw"}, columns)
+
+    def test_a_log_with_other_columns_is_refused_on_resume(self) -> None:
+        [name] = self._time(1)
+        log = self.results / "round_1" / name / "nvidia_smi.csv"
+        log.write_text(log.read_text().replace("temperature.gpu", "temperature.memory"))
+        with self.assertRaisesRegex(ResultsError, "nvidia-smi logged .*temperature.memory"):
+            self._time(1)
+
+    def test_only_the_runs_with_a_kept_heap_get_and_record_its_setting(self) -> None:
+        self._set_hook("import os\npathlib.Path(options['output']).with_name('heap.json')"
+                       ".write_text(json.dumps({name: value for name, value in os.environ.items()"
+                       " if name.startswith(('MALLOC_', 'GLIBC_'))}))")
+        inherited = {"MALLOC_TOP_PAD_": "1", "GLIBC_TUNABLES": "glibc.malloc.arena_max=1"}
+        encoders = {"libjxl_effort=2_heap=kept": rc.HEAPS["kept"],
+                    "libjxl_effort=2_heap=default": {}, "gjxl_effort=2": {}}
+        with mock.patch.dict(os.environ, inherited):
+            names = self._time(encoders=tuple(encoders))
+        for name, expected in zip(names, encoders.values(), strict=True):
+            with self.subTest(name):
+                directory = self.results / "round_1" / name
+                self.assertEqual(json.loads((directory / "heap.json").read_text()), expected)
+                document = json.loads((directory / "run.json").read_text())
+                self.assertEqual(document["metadata"]["environment"], expected)
+
+    def test_a_run_with_another_heap_than_its_name_says_is_refused_on_resume(self) -> None:
+        [name] = self._time(encoders=("libjxl_effort=2_heap=kept",))
+        path = self.results / "round_1" / name / "run.json"
+        document = json.loads(path.read_text())
+        document["metadata"]["environment"] = {}
+        path.write_text(json.dumps(document))
+        with self.assertRaisesRegex(ResultsError, "other environment variables"):
+            self._time(encoders=("libjxl_effort=2_heap=kept",))
+
     def test_a_disturbed_run_is_kept_apart_and_repeated(self) -> None:
         self._disturb_once(f"pathlib.Path({str(self.proc_stat)!r}).write_text({_BUSY_CPU!r})")
         [name] = self._time()
@@ -260,7 +311,8 @@ class TimedStagesTest(StagesTest):
 
     def test_a_run_that_is_always_disturbed_ends_the_stage(self) -> None:
         for reason, state in (("ended before the program", {"log_samples": 1, "log_ends": True}),
-                              ("logs nothing", {"log_samples": 0, "log_ends": True})):
+                              ("logs nothing", {"log_samples": 0, "log_ends": True}),
+                              ("nvidia-smi logged", {"not_logged": "temperature.gpu"})):
             with self.subTest(reason):
                 self.setUp()
                 testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, **state)

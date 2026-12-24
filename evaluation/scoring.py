@@ -95,7 +95,7 @@ def score(programs: Programs, directory: pathlib.Path, runs: Sequence[benchmark_
             [*_dataset_options(runs[0].frames, inputs, datasets),
              "--encoded", *(pathlib.Path(run.name, RUN_DOCUMENT) for run in batch),
              f"--jobs={_JOBS}", f"--output={work / f'scores_{number}.json'}"],
-            directory, log, inherited_file)
+            directory, log, inherited_file, environment={})
         if status != 0:
             raise RunRejected(f"quality_benchmark ended with status {status}, see {log.name}")
     read_scores(work, runs[0].frames, documents, inputs)

@@ -22,7 +22,6 @@ import testing_inputs
 import testing_programs
 import timing_conditions
 
-_SIZE = 10_000
 _SCORE = 80.0
 
 
@@ -35,8 +34,8 @@ class CompareMachinesTest(unittest.TestCase):
         self.inputs = self.root / "inputs"
         testing_inputs.write_inputs(self.inputs)
         testing_programs.write_tools(self.root / "tools", rc.RTX_5060)
-        # By the name of a run on the compared machine.
-        self.sizes: dict[str, int] = {}
+        # By the name of a run on the compared machine; the sizes relative to those of the other.
+        self.sizes: dict[str, float] = {}
         self.scores: dict[str, float] = {}
         self.commits: dict[str, str] = {}
 
@@ -44,7 +43,9 @@ class CompareMachinesTest(unittest.TestCase):
         directory = self.root / machine / "results" / stage / run.name
         directory.mkdir(parents=True)
         compared = machine != rc.RTX_5060
-        size = self.sizes.get(run.name, _SIZE) if compared else _SIZE
+        # Another one for every setting.
+        size = round(10_000 * (run.encoder.settings.get("effort", 0) + 10 * run.rate_setting)
+                     * (self.sizes.get(run.name, 1) if compared else 1))
         score = self.scores.get(run.name, _SCORE) if compared else _SCORE
         if stage.startswith("round"):
             rows = [{"encodes": [{"input": index, "bytes": size}
@@ -60,6 +61,7 @@ class CompareMachinesTest(unittest.TestCase):
         (directory / "run.json").write_text(json.dumps({"rows": rows, "metadata": {
             "build": {"stamp": {"STABLE_CUJPEGXL_COMMIT": commit,
                                 "STABLE_CUJPEGXL_EVAL_COMMIT": "cd"}},
+            "environment": run.encoder.environment,
             "command": ["program", *run.options, *(file.path for file in run.files)],
             "host": machine, "gpu": {"name": rc.GPU_NAMES[machine]},
             "dataset": {"files": [{"sha256": file.sha256} for file in run.files]}}}))
@@ -95,14 +97,15 @@ class CompareMachinesTest(unittest.TestCase):
         return json.loads((self.root / "output.json").read_text())
 
     def test_only_efforts_with_other_sizes_are_encoded_again(self) -> None:
-        # Over 4 distances: a mean of 0, and mean absolute differences of 0.55% and 0.45%.
-        self.sizes = {"libjxl_effort=2_distance=0.5_3840x2160": _SIZE + 110,
-                      "libjxl_effort=2_distance=1.0_3840x2160": _SIZE - 110,
-                      "libjxl_effort=3_distance=0.5_3840x2160": _SIZE + 90,
-                      "libjxl_effort=3_distance=1.0_3840x2160": _SIZE - 90,
+        # Over 4 distances with one heap, and one of them with another: a mean of 0, and mean
+        # absolute differences of 0.56% and 0.44%.
+        self.sizes = {"libjxl_effort=2_heap=kept_distance=0.5_3840x2160": 1.014,
+                      "libjxl_effort=2_heap=default_distance=1.0_3840x2160": 0.986,
+                      "libjxl_effort=3_heap=kept_distance=0.5_3840x2160": 1.011,
+                      "libjxl_effort=3_heap=default_distance=1.0_3840x2160": 0.989,
                       # Not part of the comparison.
-                      "libjxl_effort=4_distance=0.5_1920x1080": 2 * _SIZE,
-                      "gjxl_effort=5_distance=0.5_3840x2160": 2 * _SIZE}
+                      "libjxl_effort=4_heap=kept_distance=0.5_1920x1080": 2,
+                      "gjxl_effort=5_distance=0.5_3840x2160": 2}
         self._write_results(rc.RTX_5060, ("uvg_f",))
         self._write_results(rc.GTX_1080_TI, rounds=rc.ROUNDS)
         comparison = self._comparison(rc.GTX_1080_TI)
@@ -136,7 +139,7 @@ class CompareMachinesTest(unittest.TestCase):
 
     def test_files_of_several_commits_are_refused(self) -> None:
         self._write_results(rc.RTX_5060, ("uvg_f",))
-        self.commits = {"libjxl_effort=1_distance=1.0_3840x2160": "other"}
+        self.commits = {"libjxl_effort=1_heap=kept_distance=1.0_3840x2160": "other"}
         self._write_results(rc.GTX_1080_TI, rounds=rc.ROUNDS)
         status, output = self._compare(rc.GTX_1080_TI)
         self.assertEqual(status, 1)

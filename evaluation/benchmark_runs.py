@@ -31,6 +31,8 @@ class Encoder:
     codec: str
     # Options of the benchmark program, besides that of the rate ladder; True for a flag.
     settings: Mapping[str, object] = dataclasses.field(default_factory=dict)
+    # One of rc.HEAPS, for the runs in which it matters.
+    heap: str | None = None
 
     @property
     def program(self) -> str:
@@ -44,12 +46,23 @@ class Encoder:
     def ladder(self) -> rc.Ladder:
         return rc.LADDERS[self.codec]
 
+    @property
+    def environment(self) -> Mapping[str, str]:
+        """The environment variables that the benchmark program is started with."""
+        return {} if self.heap is None else rc.HEAPS[self.heap]
+
+    @property
+    def name(self) -> str:
+        heap = {} if self.heap is None else {"heap": self.heap}
+        return _name(self.codec, {**self.settings, **heap})
+
 
 @dataclasses.dataclass(frozen=True)
 class Run:
     # Tells apart the runs on one input.
     name: str
     encoder: Encoder
+    rate_setting: float
     # Common to the runs of one encoder with different rate settings, on one sequence if the
     # frames are a video.
     curve: str
@@ -83,9 +96,10 @@ def _run(encoder: Encoder, rate_setting: float, frames: prepared_inputs.Frames,
                f"--dataset={frames.input_name}", *_options(settings)]
     if encoder.codec == "cujpegxl" and frames.colour is not None:
         options += _options(dataclasses.asdict(frames.colour))
-    return Run(name=f"{_name(encoder.codec, settings)}_{width}x{height}",
-               encoder=encoder, curve=_name(encoder.codec, encoder.settings),
-               program=encoder.program, options=(*options, *length_options), frames=frames)
+    name = _name(encoder.name, {encoder.ladder.option: rate_setting})
+    return Run(name=f"{name}_{width}x{height}", encoder=encoder,
+               rate_setting=rate_setting, curve=encoder.name, program=encoder.program,
+               options=(*options, *length_options), frames=frames)
 
 
 def saving_runs(encoder: Encoder, rate_settings: Sequence[float],
@@ -141,8 +155,9 @@ def _timed_encoders(machine: str) -> list[Encoder]:
           for depth in (rc.SINGLE_FRAME_PIPELINE_DEPTH, *rc.THROUGHPUT_PIPELINE_DEPTHS)),
         *(Encoder("nvjpeg", {"huffman": huffman}) for huffman in rc.TIMED_NVJPEG_HUFFMAN),
         Encoder("nvjpeg2000"),
-        *(Encoder(codec, {"effort": effort})
-          for codec in _RGB_CODECS for effort in rc.TIMED_FRAME_EFFORTS),
+        *(Encoder("libjxl", {"effort": effort}, heap)
+          for heap in rc.HEAPS for effort in rc.TIMED_FRAME_EFFORTS),
+        *(Encoder("gjxl", {"effort": effort}) for effort in rc.TIMED_FRAME_EFFORTS),
         *(_nvenc_encoders("intra") if machine in rc.NVENC_MACHINES else ()),
     ]
 
@@ -155,8 +170,10 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
             frames = prepared_inputs.load_frames(inputs_dir, f"uvg_f_{resolution}",
                                                  encoder.frame_format)
             length = _length_options(rc.timed_run(encoder.codec, machine), len(frames.files))
+            rate_settings = (rc.DEFAULT_HEAP_DISTANCES if encoder.heap == rc.DEFAULT_HEAP
+                             else encoder.ladder.timed_settings)
             runs += [_run(encoder, rate_setting, frames, length)
-                     for rate_setting in encoder.ladder.timed_settings]
+                     for rate_setting in rate_settings]
         if machine in rc.NVENC_MACHINES:
             videos = prepared_inputs.load_frames(inputs_dir, f"uvg_v_{resolution}", "nv12")
             length = (f"--sequence-frames={rc.VIDEO_FRAMES}",
@@ -168,38 +185,46 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
     return runs
 
 
-def _real_time_run(inputs_dir: pathlib.Path, input_name: str, distance: float,
-                   settings: Mapping[str, object]) -> Run:
+def _real_time_run(inputs_dir: pathlib.Path, target: rc.RealTimeTarget, video_or_noise: str,
+                   distance: float, settings: Mapping[str, object]) -> Run:
+    input_name = f"{video_or_noise}_{target.resolution}"
     frames = prepared_inputs.load_frames(inputs_dir, input_name, "nv12")
     [(width, height)] = {(file.width, file.height) for file in frames.files}
     encoder = Encoder("cujpegxl", settings)
     all_settings = {**settings, "distance": distance}
     options = _options({
         "dims": f"{width}x{height}", "dataset": input_name, **all_settings,
-        **dataclasses.asdict(frames.colour), "fps": rc.REAL_TIME_FPS,
+        **dataclasses.asdict(frames.colour), "fps": target.fps,
         "warmup-seconds": rc.REAL_TIME_UNTIMED_SECONDS, "seconds": rc.REAL_TIME_TIMED_SECONDS,
         "tegrastats-interval-ms": rc.REAL_TIME_TEGRASTATS_INTERVAL_MS})
-    return Run(name=_name(input_name, all_settings), encoder=encoder,
-               curve=_name(input_name, settings), program="real_time_bench",
+    paced_input = _name(input_name, {"fps": target.fps})
+    return Run(name=_name(paced_input, all_settings), encoder=encoder, rate_setting=distance,
+               curve=_name(paced_input, settings), program="real_time_bench",
                options=tuple(options), frames=frames)
 
 
-def depth_selection_runs(inputs_dir: pathlib.Path) -> dict[int, Run]:
-    """The real-time runs that decide on the pipeline depth of the others, by their depth."""
-    return {depth: _real_time_run(inputs_dir, rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,
+def depth_selection_runs(inputs_dir: pathlib.Path, target: rc.RealTimeTarget) -> dict[int, Run]:
+    """The runs that decide on the pipeline depth of the target's others, by their depth."""
+    return {depth: _real_time_run(inputs_dir, target, rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,
                                   {"pipeline-depth": depth})
             for depth in rc.REAL_TIME_PIPELINE_DEPTHS}
 
 
-def real_time_runs(inputs_dir: pathlib.Path) -> list[Run]:
-    """All real-time runs, in their order; the last one only copies the frames to the GPU."""
-    return [*depth_selection_runs(inputs_dir).values(),
-            *(_real_time_run(inputs_dir, input_name, distance,
-                             {"pipeline-depth": CHOSEN_PIPELINE_DEPTH})
-              for input_name, distance in rc.REAL_TIME_FURTHER_SETTINGS),
-            _real_time_run(inputs_dir, rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,
-                           {"pipeline-depth": rc.REAL_TIME_PIPELINE_DEPTHS[0],
-                            "copies-only": True})]
+def real_time_runs(inputs_dir: pathlib.Path, target: rc.RealTimeTarget) -> list[Run]:
+    """The runs of a target, in their order; the last one only copies the frames to the GPU."""
+    def run(video_or_noise: str, distance: float, settings: Mapping[str, object]) -> Run:
+        return _real_time_run(inputs_dir, target, video_or_noise, distance, settings)
+
+    chosen_depth = {"pipeline-depth": CHOSEN_PIPELINE_DEPTH}
+    repeated = run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE, chosen_depth)
+    return [*depth_selection_runs(inputs_dir, target).values(),
+            # The run that the depth was chosen from is the first one.
+            *(dataclasses.replace(repeated, name=f"{repeated.name}_run={number}")
+              for number in range(2, target.runs_at_chosen_depth + 1)),
+            *(run(video_or_noise, distance, chosen_depth)
+              for video_or_noise, distance in rc.REAL_TIME_FURTHER_SETTINGS),
+            run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,
+                {"pipeline-depth": rc.REAL_TIME_PIPELINE_DEPTHS[0], "copies-only": True})]
 
 
 def shuffled_rounds(runs: Sequence[Run]) -> list[list[Run]]:

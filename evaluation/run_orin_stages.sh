@@ -13,7 +13,7 @@
 #   RESULTS   directory of the results, created if missing
 #
 # A complete run is a directory RESULTS/STAGE/RUN with
-#   run.json               the run document
+#   run.json               the run document, with the environment variable of the program added
 #   program.log            the output of the program
 #   *.jxl                  the bitstreams of a saving run
 #   conditions.txt         the output of orin_conditions.sh before and after a timed or a
@@ -41,6 +41,9 @@ readonly RESERVED_BYTES=$((5 * 1024 ** 3))
 readonly IDLE_SAMPLE_INTERVAL_MS=100
 readonly IDLE_SAMPLES=3
 readonly IDLE_ATTEMPTS=20
+
+# The programs get the settings of the C library's heap from the manifest only.
+unset GLIBC_TUNABLES "${!MALLOC_@}"
 
 log() { echo "$(date -u +%FT%TZ) $*"; }
 
@@ -89,10 +92,23 @@ wait_until_machine_is_idle() {
     return 1
 }
 
+# Adds the environment variable that the program got to its run document, whose metadata does not
+# show it.
+record_environment() {
+    local variables="{}"
+    [[ $variable == - ]] || variables="{\"${variable%%=*}\": \"${variable#*=}\"}"
+    sed -i "0,/^  \"metadata\": {\$/s//&\n    \"environment\": $variables,/" "$work/run.json"
+    grep -qxF "    \"environment\": $variables," "$work/run.json" ||
+        reject "the run document has no metadata"
+}
+
 run_program() {
-    local status=0 stamped_build
-    "$program" "$@" --output="$work/run.json" < /dev/null > "$work/program.log" 2>&1 || status=$?
+    local status=0 stamped_build environment=()
+    [[ $variable == - ]] || environment=("$variable")
+    env "${environment[@]}" "$program" "$@" --output="$work/run.json" \
+        < /dev/null > "$work/program.log" 2>&1 || status=$?
     ((status == 0)) || reject "the program ended with status $status, see program.log"
+    record_environment
     grep -q '"STABLE_CUJPEGXL_EVAL_COMMIT": ' "$work/run.json" ||
         reject "the program has no build stamp of cujpegxl_eval"
     stamped_build=$(sed -n 's/.*"STABLE_CUJPEGXL_VARIANT": "\(.*\)".*/\1/p' "$work/run.json")
@@ -137,11 +153,11 @@ time_encodes() {
 # Prints the first pipeline depth that dropped no frame, or the last one.
 chosen_pipeline_depth() {
     local depths depth run dropped
-    mapfile -t depths < "$manifest/pipeline_depths.tsv"
+    mapfile -t depths < "$manifest/$stage.pipeline_depths"
     for depth in "${depths[@]}"; do
         run=${depth#*$'\t'} depth=${depth%%$'\t'*}
         dropped=$(sed -n 's/^ *"dropped_frames": \([0-9]*\),\?$/\1/p' \
-            "$results/real_time/$run/run.json")
+            "$results/$stage/$run/run.json")
         [[ -n $dropped ]] || die "the run document of $run has no number of dropped frames"
         ((dropped > 0)) || break
     done
@@ -217,7 +233,7 @@ for stage in "$@"; do
         die "the frames of $stage are not those of the manifest"
     mapfile -t frames < <(cut -d ' ' -f 3- "$manifest/$stage.sha256")
     drop_from_page_cache "${frames[@]}"
-    mapfile -t programs < <(cut -f 3,4 --output-delimiter=/ "$manifest/$stage.tsv" | sort -u)
+    mapfile -t programs < <(cut -f 3,5 --output-delimiter=/ "$manifest/$stage.tsv" | sort -u)
     for program in "${programs[@]}"; do
         [[ -x $builds/$program ]] || die "there is no program $builds/$program"
         is_program_of_results "$program" || die "$results has runs of another $program"
@@ -228,15 +244,16 @@ for stage in "$@"; do
     for index in "${!runs[@]}"; do
         IFS=$'\t' read -r -a fields <<< "${runs[index]}"
         kind=${fields[0]} name=${fields[1]} build=${fields[2]}
-        program=$builds/$build/${fields[3]}
+        variable=${fields[3]}
+        program=$builds/$build/${fields[4]}
         [[ ! -d $results/$stage/$name ]] || continue
         log "$stage $((index + 1))/${#runs[@]} $name"
         rm -rf "$work"
         mkdir "$work"
         case $kind in
-            timed) run_undisturbed time_encodes "${fields[@]:4}" ;;
-            real_time) run_undisturbed replay_in_real_time "${fields[@]:4}" ;;
-            saving) save_encodes "${fields[@]:4}" ;;
+            timed) run_undisturbed time_encodes "${fields[@]:5}" ;;
+            real_time) run_undisturbed replay_in_real_time "${fields[@]:5}" ;;
+            saving) save_encodes "${fields[@]:5}" ;;
             *) die "unknown kind of run: $kind" ;;
         esac
         mkdir -p "$results/$stage"

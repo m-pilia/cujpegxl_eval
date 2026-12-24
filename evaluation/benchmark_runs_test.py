@@ -42,10 +42,12 @@ class BenchmarkRunsTest(unittest.TestCase):
 
     def test_a_round_times_all_codecs_at_all_settings_and_resolutions(self) -> None:
         # cujpegxl at 4 depths, nvJPEG with 2 kinds of tables, nvJPEG2000, and 7 efforts each
-        # of libjxl and gjxl; 4 rate settings; 2 resolutions.
-        self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2)
+        # of libjxl and gjxl; 4 rate settings; 2 resolutions. 7 efforts of libjxl with the
+        # default heap; 2 resolutions.
+        self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2 + 7 * 2)
         # NVENC with 2 codecs, 3 presets and 2 modes.
-        self.assertEqual(len(self._timed(rc.RTX_5060)), (4 + 2 + 1 + 7 + 7 + 2 * 3 * 2) * 4 * 2)
+        self.assertEqual(len(self._timed(rc.RTX_5060)),
+                         (4 + 2 + 1 + 7 + 7 + 2 * 3 * 2) * 4 * 2 + 7 * 2)
 
     def test_timed_options_of_each_codec(self) -> None:
         runs = self._timed(rc.GTX_1080_TI)
@@ -56,13 +58,37 @@ class BenchmarkRunsTest(unittest.TestCase):
                   "--siting=left", *long_run)),
                 ("nvjpeg_huffman=default_quality=44_3840x2160", "encode_bench",
                  ("--huffman=default", "--quality=44", *long_run)),
-                ("libjxl_effort=7_distance=0.5_3840x2160", "rgb_bench",
+                ("libjxl_effort=7_heap=kept_distance=0.5_3840x2160", "rgb_bench",
                  ("--effort=7", "--distance=0.5", "--warmup=3", "--iterations=3")),
                 ("gjxl_effort=1_distance=4.0_3840x2160", "rgb_bench",
                  ("--effort=1", "--distance=4.0", "--min-warmup-seconds=10", "--iterations=3"))):
             with self.subTest(name):
                 self.assertEqual(runs[name].program, program)
                 self.assertEqual(runs[name].options[3:], options)
+
+    def test_only_timed_runs_of_libjxl_change_the_heap(self) -> None:
+        for machine in rc.GPU_NAMES:
+            runs = self._timed(machine)
+            changed = {name for name, run in runs.items() if run.encoder.environment}
+            self.assertEqual(changed, {
+                f"libjxl_effort={effort}_heap=kept_distance={distance}_{size}"
+                for effort in range(1, 8) for distance in (0.5, 1.0, 2.0, 4.0)
+                for size in ("3840x2160", "1920x1080")})
+            self.assertEqual({name for name in runs if name.startswith("libjxl")} - changed, {
+                f"libjxl_effort={effort}_heap=default_distance=1.0_{size}"
+                for effort in range(1, 8) for size in ("3840x2160", "1920x1080")})
+        frames = prepared_inputs.load_frames(self.inputs, "clic", "rgb")
+        [run, _] = benchmark_runs.saving_runs(Encoder("libjxl", {"effort": 1}), (1.0,), frames)
+        self.assertEqual((run.name, run.encoder.environment),
+                         ("libjxl_effort=1_distance=1.0_6x4", {}))
+
+    def test_runs_with_either_heap_differ_in_nothing_else(self) -> None:
+        runs = self._timed(rc.ORIN)
+        kept, default = (runs[f"libjxl_effort=3_heap={heap}_distance=1.0_1920x1080"]
+                         for heap in ("kept", "default"))
+        self.assertEqual((kept.program, kept.options, kept.frames),
+                         (default.program, default.options, default.frames))
+        self.assertNotEqual(kept.curve, default.curve)
 
     def test_gjxl_has_one_untimed_pass_on_the_orin(self) -> None:
         run = self._timed(rc.ORIN)["gjxl_effort=1_distance=4.0_3840x2160"]
@@ -102,24 +128,40 @@ class BenchmarkRunsTest(unittest.TestCase):
         self.assertEqual(bitstream_frames, {"intra": 1, "inter": 3})
 
     def test_options_of_the_real_time_runs(self) -> None:
-        runs = {run.name: run for run in benchmark_runs.real_time_runs(self.inputs)}
-        self.assertEqual(list(runs), [
-            "uvg_r_pipeline-depth=1_distance=1.0", "uvg_r_pipeline-depth=2_distance=1.0",
-            "uvg_r_pipeline-depth=3_distance=1.0", "uvg_r_pipeline-depth=chosen_distance=0.5",
-            "uvg_r_pipeline-depth=chosen_distance=3.0", "noise_pipeline-depth=chosen_distance=0.5",
-            "uvg_r_pipeline-depth=1_copies-only_distance=1.0"])
-        pace = ("--fps=30", "--warmup-seconds=10", "--seconds=600", "--tegrastats-interval-ms=100")
-        self.assertEqual(runs["uvg_r_pipeline-depth=chosen_distance=3.0"].options,
-                         ("--dims=3840x2160", "--dataset=uvg_r", "--pipeline-depth=chosen",
-                          "--distance=3.0", "--matrix=bt709", "--range=limited", "--siting=left",
-                          *pace))
-        self.assertEqual(runs["noise_pipeline-depth=chosen_distance=0.5"].options,
-                         ("--dims=3840x2160", "--dataset=noise", "--pipeline-depth=chosen",
-                          "--distance=0.5", "--matrix=bt709", "--range=full", "--siting=center",
-                          *pace))
-        self.assertIn("--copies-only",
-                      runs["uvg_r_pipeline-depth=1_copies-only_distance=1.0"].options)
-        self.assertEqual({run.program for run in runs.values()}, {"real_time_bench"})
+        for resolution, dims, fps in (("2160p", "3840x2160", 30), ("1080p", "1920x1080", 60)):
+            target = rc.RealTimeTarget(resolution, fps)
+            runs = benchmark_runs.real_time_runs(self.inputs, target)
+            video, noise = f"uvg_r_{resolution}", f"noise_{resolution}"
+            self.assertEqual([run.name for run in runs], [
+                f"{video}_fps={fps}_pipeline-depth=1_distance=1.0",
+                f"{video}_fps={fps}_pipeline-depth=2_distance=1.0",
+                f"{video}_fps={fps}_pipeline-depth=3_distance=1.0",
+                f"{video}_fps={fps}_pipeline-depth=chosen_distance=0.5",
+                f"{video}_fps={fps}_pipeline-depth=chosen_distance=3.0",
+                f"{noise}_fps={fps}_pipeline-depth=chosen_distance=0.5",
+                f"{video}_fps={fps}_pipeline-depth=1_copies-only_distance=1.0"])
+            pace = (f"--fps={fps}", "--warmup-seconds=10", "--seconds=600",
+                    "--tegrastats-interval-ms=100")
+            self.assertEqual(runs[4].options,
+                             (f"--dims={dims}", f"--dataset={video}", "--pipeline-depth=chosen",
+                              "--distance=3.0", "--matrix=bt709", "--range=limited",
+                              "--siting=left", *pace))
+            self.assertEqual(runs[5].options,
+                             (f"--dims={dims}", f"--dataset={noise}", "--pipeline-depth=chosen",
+                              "--distance=0.5", "--matrix=bt709", "--range=full",
+                              "--siting=center", *pace))
+            self.assertIn("--copies-only", runs[-1].options)
+            self.assertEqual({run.program for run in runs}, {"real_time_bench"})
+
+    def test_the_chosen_depth_can_run_several_times_with_the_same_options(self) -> None:
+        target = rc.RealTimeTarget("1080p", 120, runs_at_chosen_depth=3)
+        runs = {run.name: run for run in benchmark_runs.real_time_runs(self.inputs, target)}
+        self.assertEqual(len(runs), 9)
+        name = "uvg_r_1080p_fps=120_pipeline-depth={}_distance=1.0"
+        second, third = (runs[f"{name.format('chosen')}_run={number}"] for number in (2, 3))
+        self.assertEqual(second.options, third.options)
+        self.assertEqual([option.replace("=chosen", "=2") for option in second.options],
+                         list(runs[name.format(2)].options))
 
     def test_rounds_have_the_same_runs_in_different_but_fixed_orders(self) -> None:
         runs = list(self._timed(rc.ORIN).values())

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import subprocess
@@ -111,14 +113,30 @@ class NoiseTest(unittest.TestCase):
     def test_frames_differ_and_are_uniform(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = pathlib.Path(temporary)
-            checksums = prepare_inputs.write_noise(directory)
+            checksums = prepare_inputs.write_noise(directory, 1920, 1080)
             self.assertEqual(len(set(checksums.values())), rc.NOISE_FRAMES)
             for name in checksums:
                 with Image.open(directory / name) as image:
-                    self.assertEqual((image.mode, image.size), ("RGB", (3840, 2160)))
+                    self.assertEqual((image.mode, image.size), ("RGB", (1920, 1080)))
                     counts = np.bincount(np.asarray(image).ravel(), minlength=256)
                 # 10 standard deviations of a binomial count.
                 self.assertLess(abs(counts - counts.mean()).max(), 10 * counts.mean() ** 0.5)
+
+    def test_each_noise_input_is_generated_at_its_own_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            out = pathlib.Path(temporary)
+            with contextlib.redirect_stdout(io.StringIO()):
+                prepare_inputs.main([f"--datasets-root={out}", f"--out-dir={out}", "--inputs",
+                                     "noise_2160p", "noise_1080p"])
+            for name, size in (("noise_2160p", (3840, 2160)), ("noise_1080p", (1920, 1080))):
+                rows = json.loads((out / name / prepared_inputs.MANIFEST).read_text())["rows"]
+                self.assertEqual(len({row["sha256"] for row in rows}), rc.NOISE_FRAMES)
+                self.assertEqual({(row["width"], row["height"]) for row in rows}, {size})
+                luma = np.fromfile(out / name / rows[0]["file"], dtype=np.uint8,
+                                   count=size[0] * size[1])
+                # The luma of uniform RGB noise; an average over 2x2 pixels would halve it.
+                self.assertAlmostEqual(luma.std(), 73.9 * (0.2126**2 + 0.7152**2 + 0.0722**2)**0.5,
+                                       delta=0.5)
 
 
 if __name__ == "__main__":

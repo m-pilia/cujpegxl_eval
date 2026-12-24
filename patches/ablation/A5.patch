@@ -25,7 +25,7 @@
  __device__ inline float srgb_to_linear(float encoded) {
      return encoded <= 0.04045f ? encoded * (1.0f / 12.92f)
 -                               : pow_normal((encoded + 0.055f) * (1.0f / 1.055f), 2.4f);
-+                               : exp2f(2.4f * log2f((encoded + 0.055f) * (1.0f / 1.055f)));
++                               : powf((encoded + 0.055f) * (1.0f / 1.055f), 2.4f);
  }
  
  __device__ inline float clamp01(float v) {

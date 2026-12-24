@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import timing_conditions
+from run_results import RunDisturbed
 
 
 class ClockRateTest(unittest.TestCase):
@@ -36,6 +37,26 @@ class OtherProgramsTest(unittest.TestCase):
                             "import time\nwhile time.process_time() < 0.5: pass"], check=True)
             stat.write_text("cpu 40 10 30 920 0 0 0 0 0 0\n")
             self.assertAlmostEqual(others.cpu_share(), 0.03, delta=0.02)
+
+
+class CheckGpuLogTest(unittest.TestCase):
+
+    def _check(self, text: str, columns: tuple[str, ...]) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "log.csv"
+            path.write_text(text)
+            timing_conditions.check_gpu_log(path, columns)
+
+    def test_columns_must_be_the_expected_ones(self) -> None:
+        log = ("timestamp, temperature.gpu, power.draw [W]\n"
+               "2026/12/24 07:10:24.347, 36, 7.28 W\n2026/12/24 07:10:25.414, 37, [N/A]\n")
+        columns = ("timestamp", "temperature.gpu", "power.draw")
+        self._check(log, columns)
+        for expected in (columns[:2], (*columns, "memory.used"), columns[::-1]):
+            with self.assertRaisesRegex(RunDisturbed, "nvidia-smi logged"):
+                self._check(log, expected)
+        with self.assertRaisesRegex(RunDisturbed, "incomplete lines"):
+            self._check(log + "2026/12/24 07:10:26.4", columns)
 
 
 if __name__ == "__main__":

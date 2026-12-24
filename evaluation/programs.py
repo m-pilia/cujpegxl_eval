@@ -12,7 +12,7 @@ import hashlib
 import os
 import pathlib
 import subprocess
-from typing import Iterator, Sequence
+from typing import Iterator, Mapping, Sequence
 
 _PATHS = {
     "encode_bench": "benchmark/encode_bench",
@@ -88,10 +88,14 @@ class Programs:
                 raise ProgramError(f"{program} would load {loaded}, not the {library} of its build")
 
     def run(self, name: str, arguments: Sequence[str | os.PathLike], directory: pathlib.Path,
-            log: pathlib.Path, inherited_file: int) -> int:
-        """Run a program in `directory` with its output in `log`; its exit status."""
+            log: pathlib.Path, inherited_file: int, environment: Mapping[str, str]) -> int:
+        """Run a program in `directory` with its output in `log`; its exit status.
+
+        `environment` adds to the few variables that the program gets from this one.
+        """
         with log.open("wb") as output:
             return subprocess.run([self.path(name), *arguments], cwd=directory,
-                                  env=_environment(), stdin=subprocess.DEVNULL, stdout=output,
+                                  env={**_environment(), **environment},
+                                  stdin=subprocess.DEVNULL, stdout=output,
                                   stderr=subprocess.STDOUT, pass_fds=(inherited_file,),
                                   check=False).returncode

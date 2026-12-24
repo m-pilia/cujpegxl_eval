@@ -26,6 +26,7 @@ import statistics
 import sys
 from typing import Iterable
 
+import benchmark_runs
 import experiment_stages
 import run_configuration as rc
 import run_results
@@ -83,6 +84,12 @@ def _require_same_commit(documents: Iterable[run_results.RunDocument]) -> None:
 
 def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
     reference_documents = reference.documents(_TIMED_FRAMES_STAGE)
+
+    def file_setting(run: benchmark_runs.Run) -> tuple:
+        return run.encoder.codec, *run.encoder.settings.items(), run.rate_setting
+
+    reference_runs = {file_setting(run): run.name
+                      for run in reference.stage(_TIMED_FRAMES_STAGE).runs}
     differences: dict[tuple[str, int], list[float]] = {}
     for index in range(rc.ROUNDS):
         name = experiment_stages.round_name(index + 1)
@@ -91,7 +98,7 @@ def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
         for run in machine.stage(name).runs:
             if (run.encoder.codec in rc.CODECS_WITH_FILES_OF_RTX_5060[machine.name]
                     and run.frames.input_name == experiment_stages.TIMED_FRAMES):
-                files = reference_documents[run.name].rows
+                files = reference_documents[reference_runs[file_setting(run)]].rows
                 [row] = documents[run.name].rows
                 differences.setdefault((run.encoder.codec, run.encoder.settings["effort"]),
                                        []).extend(
