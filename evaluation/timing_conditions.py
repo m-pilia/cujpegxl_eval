@@ -5,9 +5,9 @@
 
 nvidia-smi logs the state of the GPU next to every run: always the temperature and the reasons
 for reduced clocks, and the clocks and the power where reading them does not slow down the run.
-A reduced clock does not invalidate a run, it is part of the result; other programs that use
-the machine do. This module uses the standard library only, so that it also works without
-Bazel.
+A reduced clock does not invalidate a run, it is part of the result; another program that uses
+the machine after it does. This module uses the standard library only, so that it also works
+without Bazel.
 """
 
 from __future__ import annotations

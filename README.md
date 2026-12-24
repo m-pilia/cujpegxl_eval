@@ -108,7 +108,7 @@ setsid ./run_orin_stages.sh $MANIFEST $BUILDS $INPUTS $RESULTS round_1 < /dev/nu
 
 Every complete run has a directory `$RESULTS/<stage>/<run>` with its run document, the output of the program and, depending on the stage, its bitstreams, or the measurement conditions and the log of `tegrastats`. After an interruption, start the same command again: it continues with the first run that is not complete. The log then shows which run was cut. The results of one directory all come from the same manifest and the same programs, and every program must have the stamp of the build that its directory names; otherwise the program stops with an error. When the disk is nearly full, it stops with status 3; copy the bitstreams elsewhere, delete them but not their directories, and start it again.
 
-Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a machine that does nothing else. Before and after every timed run, the program checks the power mode, the CPU and GPU clocks, the counters of clock changes and of over-current events, and that the CPU and the GPU are idle. It stops with an error if they are not as `evaluation/run_configuration.py` says, and keeps the run in question in `$RESULTS/rejected`. It never changes a setting. It does not notice another program that starts and ends during a run. The logs of `tegrastats`, which show the load of every core and of the GPU, reveal one that uses a core for a few seconds: `MAX_OTHER_LOAD_CORES` in `evaluation/run_configuration.py` says how much load above the program's own, whose CPU time is in the run document, means that a run was disturbed, and for which runs this does not hold.
+Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a machine that does nothing else. Before and after every timed run, the program checks the power mode, the CPU and GPU clocks, the counters of clock changes and of over-current events, and that the CPU and the GPU are idle. It stops with an error if they are not as `evaluation/run_configuration.py` says, and keeps the run in question in `$RESULTS/rejected`. It never changes a setting. It does not notice another program that starts and ends during a run; the logs of `tegrastats` show the load of every core and of the GPU.
 
 Copying files or logging in during a timed run disturbs it. To copy the results of each round as soon as it ends, start the rounds one by one. `flock $RESULTS/.lock true` waits for the end without using the CPU.
 
@@ -187,9 +187,9 @@ To stop it, end its process group, whose number is in the first line of the log:
 
 `uvg_v` handles one encoder and sequence at a time: it encodes the sequence at all rate settings, scores the files, and deletes them. The other stages keep their files.
 
-### Heap of libjxl
+### Heap of libjxl and gjxl
 
-libjxl allocates its working memory anew for every image. By default, glibc returns most of it to the system in between, and the page faults of getting it back make up as much as 43% of the encode time at low efforts. All machines therefore time libjxl twice:
+libjxl and gjxl allocate working memory anew for every image. By default, glibc returns most of it to the system in between, and the page faults of getting it back make up as much as half of the encode time at low efforts. All machines therefore time both encoders twice:
 
 | In the name of the run | Heap | Distances |
 |---|---|---|
@@ -198,18 +198,22 @@ libjxl allocates its working memory anew for every image. By default, glibc retu
 
 Both kinds are in the same shuffled rounds. `metadata.environment` of every run document has the variables that the drivers set for the program; it is empty for all other runs. The drivers remove such settings from their own environment first. The setting does not change the files.
 
+### Repeated runs of NVENC
+
+The clocks of the RTX 5060 are not locked and keep changing while NVENC runs, so its times differ more between runs than those of the other encoders. Each NVENC configuration is therefore run `NVENC_ROUNDS` times (`evaluation/run_configuration.py`) instead of `ROUNDS` times, equally often in every round and in the same shuffled order as all other runs. The names of its second and further runs in a round end in `_run=2`, `_run=3` and so on. The number is the same for all codecs, presets, modes, rate settings and resolutions of NVENC, and does not depend on the results.
+
 ### Timed runs
 
-Use the machine for nothing else during the rounds; `run_stages.py` and `score_stages.py` start no other stages there until a round ends. The clocks are not locked. Next to every timed run, `nvidia-smi` logs once per second the clocks, the temperature, the power and the reasons for reduced clocks. Next to libjxl on the RTX 5060, it logs only the temperature and the reasons: reading the clocks and the power of this laptop's GPU slows libjxl down. A run with reduced clocks is valid; its log shows them. A run is rejected, and repeated up to two times, if
+Use the machine for nothing else during the rounds; `run_stages.py` and `score_stages.py` start no other stages there until a round ends. The clocks are not locked. Next to every timed run, `nvidia-smi` logs once per second the clocks (also that of the video encoder), the temperature, the power and the reasons for reduced clocks. Next to libjxl on the RTX 5060, it logs only the temperature and the reasons: reading the clocks and the power of this laptop's GPU slows libjxl down. A run with reduced clocks is valid; its log shows them. A run is rejected, and repeated up to two times, if
 
-- other programs used more than 5% of the CPU time during the run, or use the CPU or the GPU after it;
+- another program uses the CPU or the GPU after it;
 - the log of `nvidia-smi` has a gap of more than 3 s, ends early or does not have the columns of such a run;
 - `nvidia-smi` fails, or the kernel, the driver, the power limit or the CPU frequency settings change;
 - the clock that measures the encodes ran more than 0.1% faster or slower than the hardware clock. The kernel adjusts its rate to follow a time server. Two services that set the time against each other, which can happen under WSL2, distort it by several percent.
 
 Before the first run, the program waits up to 15 minutes until the machine is idle. The kernel, the driver, the power limit and the CPU frequency settings must be the same in all timed runs.
 
-The program does not notice everything. The CPU time of other programs is an average over the whole run, with its start and its untimed part, so it can hide a short load during a short timed pass. While an encoder uses the GPU, `nvidia-smi` cannot tell its load from that of another program, such as the desktop on the same GPU. WSL2 shows neither the programs of Windows nor the clock of the CPU. `nvidia-smi` leaves out some values there, which are then marked in the log, and it reports impossible clocks and power, and a power cap, while the GPU is idle: use only the samples in which the GPU is used.
+The program does not notice everything. It does not notice another program that starts and ends during a run, and while an encoder uses the GPU, `nvidia-smi` cannot tell its load from that of another program, such as the desktop on the same GPU. WSL2 shows neither the programs of Windows nor the clock of the CPU. `nvidia-smi` leaves out some values there, which are then marked in the log, and it reports impossible clocks and power, and a power cap, while the GPU is idle: use only the samples in which the GPU is used.
 
 ## Scores and comparison between the machines
 

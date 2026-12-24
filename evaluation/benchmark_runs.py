@@ -155,11 +155,17 @@ def _timed_encoders(machine: str) -> list[Encoder]:
           for depth in (rc.SINGLE_FRAME_PIPELINE_DEPTH, *rc.THROUGHPUT_PIPELINE_DEPTHS)),
         *(Encoder("nvjpeg", {"huffman": huffman}) for huffman in rc.TIMED_NVJPEG_HUFFMAN),
         Encoder("nvjpeg2000"),
-        *(Encoder("libjxl", {"effort": effort}, heap)
+        *(Encoder(codec, {"effort": effort}, heap)
+          for codec in rc.CODECS_TIMED_WITH_BOTH_HEAPS
           for heap in rc.HEAPS for effort in rc.TIMED_FRAME_EFFORTS),
-        *(Encoder("gjxl", {"effort": effort}) for effort in rc.TIMED_FRAME_EFFORTS),
         *(_nvenc_encoders("intra") if machine in rc.NVENC_MACHINES else ()),
     ]
+
+
+def _repeated(run: Run, count: int) -> list[Run]:
+    """`count` runs that differ in their names only."""
+    return [run, *(dataclasses.replace(run, name=f"{run.name}_run={number}")
+                   for number in range(2, count + 1))]
 
 
 def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
@@ -182,7 +188,12 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
             runs += [_run(encoder, rate_setting, videos, length)
                      for encoder in _nvenc_encoders("inter")
                      for rate_setting in encoder.ladder.timed_settings]
-    return runs
+    nvenc_runs_per_round, remainder = divmod(rc.NVENC_ROUNDS, rc.ROUNDS)
+    if remainder:
+        raise ValueError(f"{rc.NVENC_ROUNDS} runs of NVENC do not fit equally into "
+                         f"{rc.ROUNDS} rounds")
+    return [repetition for run in runs for repetition in _repeated(
+        run, nvenc_runs_per_round if run.encoder.codec in _NVENC_CODECS else 1)]
 
 
 def _real_time_run(inputs_dir: pathlib.Path, target: rc.RealTimeTarget, video_or_noise: str,
@@ -216,11 +227,10 @@ def real_time_runs(inputs_dir: pathlib.Path, target: rc.RealTimeTarget) -> list[
         return _real_time_run(inputs_dir, target, video_or_noise, distance, settings)
 
     chosen_depth = {"pipeline-depth": CHOSEN_PIPELINE_DEPTH}
-    repeated = run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE, chosen_depth)
+    at_chosen_depth = run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE, chosen_depth)
     return [*depth_selection_runs(inputs_dir, target).values(),
             # The run that the depth was chosen from is the first one.
-            *(dataclasses.replace(repeated, name=f"{repeated.name}_run={number}")
-              for number in range(2, target.runs_at_chosen_depth + 1)),
+            *_repeated(at_chosen_depth, target.runs_at_chosen_depth)[1:],
             *(run(video_or_noise, distance, chosen_depth)
               for video_or_noise, distance in rc.REAL_TIME_FURTHER_SETTINGS),
             run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,

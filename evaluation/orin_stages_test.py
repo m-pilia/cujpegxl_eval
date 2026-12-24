@@ -178,7 +178,9 @@ class OrinStagesTest(unittest.TestCase):
         [(name, value)] = rc.HEAPS["kept"].items()
         for run, variables, record in (
                 ("libjxl_effort=2_heap=kept", f"{name}={value}\n", f'{{"{name}": "{value}"}}'),
-                ("libjxl_effort=2_heap=default", "", "{}"), ("gjxl_effort=2", "", "{}")):
+                ("libjxl_effort=2_heap=default", "", "{}"),
+                ("gjxl_effort=2_heap=kept", f"{name}={value}\n", f'{{"{name}": "{value}"}}'),
+                ("gjxl_effort=2_heap=default", "", "{}"), ("cujpegxl", "", "{}")):
             with self.subTest(run), mock.patch.dict(os.environ, inherited):
                 self.setUp()
                 [run_name] = self._keep_runs("round_1", 1, run)

@@ -97,21 +97,39 @@ class CompareMachinesTest(unittest.TestCase):
         return json.loads((self.root / "output.json").read_text())
 
     def test_only_efforts_with_other_sizes_are_encoded_again(self) -> None:
-        # Over 4 distances with one heap, and one of them with another: a mean of 0, and mean
-        # absolute differences of 0.56% and 0.44%.
-        self.sizes = {"libjxl_effort=2_heap=kept_distance=0.5_3840x2160": 1.014,
-                      "libjxl_effort=2_heap=default_distance=1.0_3840x2160": 0.986,
-                      "libjxl_effort=3_heap=kept_distance=0.5_3840x2160": 1.011,
-                      "libjxl_effort=3_heap=default_distance=1.0_3840x2160": 0.989,
+        # Over 4 distances: a mean of 0, and mean absolute differences of 0.55% and 0.45%.
+        self.sizes = {"libjxl_effort=2_heap=kept_distance=0.5_3840x2160": 1.011,
+                      "libjxl_effort=2_heap=kept_distance=2.0_3840x2160": 0.989,
+                      "libjxl_effort=3_heap=kept_distance=0.5_3840x2160": 1.009,
+                      "libjxl_effort=3_heap=kept_distance=2.0_3840x2160": 0.991,
                       # Not part of the comparison.
                       "libjxl_effort=4_heap=kept_distance=0.5_1920x1080": 2,
-                      "gjxl_effort=5_distance=0.5_3840x2160": 2}
+                      "gjxl_effort=5_heap=kept_distance=0.5_3840x2160": 2}
         self._write_results(rc.RTX_5060, ("uvg_f",))
         self._write_results(rc.GTX_1080_TI, rounds=rc.ROUNDS)
         comparison = self._comparison(rc.GTX_1080_TI)
         self.assertEqual(comparison["stages"], ["libjxl_e2"])
         self.assertEqual([(row["codec"], row["effort"]) for row in comparison["file_size"]],
                          [("libjxl", effort) for effort in rc.TIMED_FRAME_EFFORTS])
+
+    def test_a_file_that_is_encoded_with_both_heaps_counts_once(self) -> None:
+        self._write_results(rc.RTX_5060, ("clic", "jpeg_ai", "uvg_f"))
+        self.sizes = {f"{codec}_effort=2_heap={heap}_distance=1.0_3840x2160": 1.02
+                      for codec in ("libjxl", "gjxl") for heap in rc.HEAPS}
+        self._write_results(rc.ORIN, ("clic", "jpeg_ai", "comparison"), rc.ROUNDS)
+        # 3 frames at 4 distances.
+        self.assertEqual(
+            [(row["codec"], row["count"], round(row["mean_absolute"], 4))
+             for row in self._comparison(rc.ORIN)["file_size"] if row["effort"] == 2],
+            [("gjxl", 12, 0.005), ("libjxl", 12, 0.005)])
+
+    def test_a_file_that_depends_on_the_heap_counts_with_both_sizes(self) -> None:
+        self._write_results(rc.RTX_5060, ("uvg_f",))
+        self.sizes = {"libjxl_effort=2_heap=default_distance=1.0_3840x2160": 1.05}
+        self._write_results(rc.GTX_1080_TI, rounds=rc.ROUNDS)
+        [row] = [row for row in self._comparison(rc.GTX_1080_TI)["file_size"]
+                 if row["effort"] == 2]
+        self.assertEqual((row["count"], round(row["mean_absolute"], 4)), (15, 0.01))
 
     def test_all_efforts_are_encoded_again_if_the_quality_differs(self) -> None:
         self.scores = {"gjxl_effort=7_distance=1.0_3840x2160": _SCORE - 0.2,

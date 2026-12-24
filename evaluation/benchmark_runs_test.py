@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import benchmark_runs
 import prepared_inputs
@@ -42,12 +44,13 @@ class BenchmarkRunsTest(unittest.TestCase):
 
     def test_a_round_times_all_codecs_at_all_settings_and_resolutions(self) -> None:
         # cujpegxl at 4 depths, nvJPEG with 2 kinds of tables, nvJPEG2000, and 7 efforts each
-        # of libjxl and gjxl; 4 rate settings; 2 resolutions. 7 efforts of libjxl with the
-        # default heap; 2 resolutions.
-        self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2 + 7 * 2)
-        # NVENC with 2 codecs, 3 presets and 2 modes.
+        # of libjxl and gjxl; 4 rate settings; 2 resolutions. 7 efforts each of libjxl and gjxl
+        # with the default heap; 2 resolutions.
+        self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2 + 2 * 7 * 2)
+        # NVENC with 2 codecs, 3 presets and 2 modes, in several runs.
+        nvenc_runs = rc.NVENC_ROUNDS // rc.ROUNDS
         self.assertEqual(len(self._timed(rc.RTX_5060)),
-                         (4 + 2 + 1 + 7 + 7 + 2 * 3 * 2) * 4 * 2 + 7 * 2)
+                         (4 + 2 + 1 + 7 + 7 + nvenc_runs * 2 * 3 * 2) * 4 * 2 + 2 * 7 * 2)
 
     def test_timed_options_of_each_codec(self) -> None:
         runs = self._timed(rc.GTX_1080_TI)
@@ -60,38 +63,42 @@ class BenchmarkRunsTest(unittest.TestCase):
                  ("--huffman=default", "--quality=44", *long_run)),
                 ("libjxl_effort=7_heap=kept_distance=0.5_3840x2160", "rgb_bench",
                  ("--effort=7", "--distance=0.5", "--warmup=3", "--iterations=3")),
-                ("gjxl_effort=1_distance=4.0_3840x2160", "rgb_bench",
+                ("gjxl_effort=1_heap=kept_distance=4.0_3840x2160", "rgb_bench",
                  ("--effort=1", "--distance=4.0", "--min-warmup-seconds=10", "--iterations=3"))):
             with self.subTest(name):
                 self.assertEqual(runs[name].program, program)
                 self.assertEqual(runs[name].options[3:], options)
 
-    def test_only_timed_runs_of_libjxl_change_the_heap(self) -> None:
+    def test_only_timed_runs_of_libjxl_and_gjxl_change_the_heap(self) -> None:
         for machine in rc.GPU_NAMES:
             runs = self._timed(machine)
             changed = {name for name, run in runs.items() if run.encoder.environment}
             self.assertEqual(changed, {
-                f"libjxl_effort={effort}_heap=kept_distance={distance}_{size}"
+                f"{codec}_effort={effort}_heap=kept_distance={distance}_{size}"
+                for codec in ("libjxl", "gjxl")
                 for effort in range(1, 8) for distance in (0.5, 1.0, 2.0, 4.0)
                 for size in ("3840x2160", "1920x1080")})
-            self.assertEqual({name for name in runs if name.startswith("libjxl")} - changed, {
-                f"libjxl_effort={effort}_heap=default_distance=1.0_{size}"
+            self.assertEqual({name for name in runs if "heap" in name} - changed, {
+                f"{codec}_effort={effort}_heap=default_distance=1.0_{size}"
+                for codec in ("libjxl", "gjxl")
                 for effort in range(1, 8) for size in ("3840x2160", "1920x1080")})
         frames = prepared_inputs.load_frames(self.inputs, "clic", "rgb")
-        [run, _] = benchmark_runs.saving_runs(Encoder("libjxl", {"effort": 1}), (1.0,), frames)
-        self.assertEqual((run.name, run.encoder.environment),
-                         ("libjxl_effort=1_distance=1.0_6x4", {}))
+        for codec in ("libjxl", "gjxl"):
+            [run, _] = benchmark_runs.saving_runs(Encoder(codec, {"effort": 1}), (1.0,), frames)
+            self.assertEqual((run.name, run.encoder.environment),
+                             (f"{codec}_effort=1_distance=1.0_6x4", {}))
 
     def test_runs_with_either_heap_differ_in_nothing_else(self) -> None:
         runs = self._timed(rc.ORIN)
-        kept, default = (runs[f"libjxl_effort=3_heap={heap}_distance=1.0_1920x1080"]
-                         for heap in ("kept", "default"))
-        self.assertEqual((kept.program, kept.options, kept.frames),
-                         (default.program, default.options, default.frames))
-        self.assertNotEqual(kept.curve, default.curve)
+        for codec in ("libjxl", "gjxl"):
+            kept, default = (runs[f"{codec}_effort=3_heap={heap}_distance=1.0_1920x1080"]
+                             for heap in ("kept", "default"))
+            self.assertEqual((kept.program, kept.options, kept.frames),
+                             (default.program, default.options, default.frames))
+            self.assertNotEqual(kept.curve, default.curve)
 
     def test_gjxl_has_one_untimed_pass_on_the_orin(self) -> None:
-        run = self._timed(rc.ORIN)["gjxl_effort=1_distance=4.0_3840x2160"]
+        run = self._timed(rc.ORIN)["gjxl_effort=1_heap=kept_distance=4.0_3840x2160"]
         self.assertEqual(run.options[-2:], ("--warmup=3", "--iterations=3"))
 
     def test_timed_options_of_nvenc(self) -> None:
@@ -105,6 +112,22 @@ class BenchmarkRunsTest(unittest.TestCase):
                                              "--sequence-frames=120", "--sequence-warmup=30",
                                              "--min-warmup-seconds=10"))
         self.assertEqual(inter.frames.input_name, "uvg_v_2160p")
+
+    def test_the_rounds_repeat_only_nvenc_equally_often(self) -> None:
+        for further_runs in (0, 1, 2):
+            with mock.patch.object(rc, "NVENC_ROUNDS", (1 + further_runs) * rc.ROUNDS):
+                runs = self._timed(rc.RTX_5060)
+            first_runs = {name: run for name, run in runs.items() if "_run=" not in name}
+            self.assertEqual({name: run for name, run in runs.items() if name not in first_runs}, {
+                f"{name}_run={number}": dataclasses.replace(run, name=f"{name}_run={number}")
+                for name, run in first_runs.items() if name.startswith("nvenc")
+                for number in range(2, 2 + further_runs)})
+
+    def test_unequal_numbers_of_nvenc_runs_in_the_rounds_are_refused(self) -> None:
+        for count in (rc.ROUNDS - 1, 2 * rc.ROUNDS + 2):
+            with (mock.patch.object(rc, "NVENC_ROUNDS", count),
+                  self.assertRaisesRegex(ValueError, f"{count} runs of NVENC")):
+                self._timed(rc.RTX_5060)
 
     def test_videos_have_one_curve_per_encoder_and_sequence(self) -> None:
         frames = prepared_inputs.load_frames(self.inputs, "uvg_v_2160p", "nv12")

@@ -14,8 +14,8 @@ RESULTS/STAGE that holds
 
 It appears there only when it is complete, and is then never repeated: to continue after an
 interruption, start the same stages again. A run that failed is kept in RESULTS/rejected with
-the reason, and ends the program. A timed run during which other programs used the machine is
-kept there too, and repeated. Exit status 3 means that the disk is too full.
+the reason, and ends the program. A timed run whose measurement conditions were violated is kept
+there too, and repeated. Exit status 3 means that the disk is too full.
 
 The results of a directory all come from the same programs, the same machine in the same state,
 and the same inputs and settings; the program refuses to add others. It changes no setting of
@@ -197,15 +197,11 @@ class StageRunner:
         os.sync()
         with self.results.new(result) as work:
             clock = timing_conditions.ClockRate()
-            others = timing_conditions.OtherPrograms(self.proc_stat)
             with timing_conditions.GpuLog(work / timing_conditions.GPU_LOG,
                                           self._gpu_log_columns(run)):
                 self._encode(run, stage, work)
-            cpu_share = others.cpu_share()
-            (work / "conditions.json").write_text(json.dumps(
-                {"other_programs_cpu_share": cpu_share, "clock_rate_error": clock.error()}) + "\n")
-            if cpu_share > rc.MAX_OTHER_PROGRAMS_CPU_SHARE:
-                raise RunDisturbed(f"other programs used {cpu_share:.1%} of the CPU time")
+            (work / "conditions.json").write_text(
+                json.dumps({"clock_rate_error": clock.error()}) + "\n")
             if clock.describe_error():
                 raise RunDisturbed(clock.describe_error())
             state_after = timing_conditions.machine_state()

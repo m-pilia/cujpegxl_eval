@@ -90,7 +90,8 @@ def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
 
     reference_runs = {file_setting(run): run.name
                       for run in reference.stage(_TIMED_FRAMES_STAGE).runs}
-    differences: dict[tuple[str, int], list[float]] = {}
+    # A file is encoded again in every round, and with every heap: equal ones count once.
+    differences: dict[tuple[str, int], set[tuple[float, int, float]]] = {}
     for index in range(rc.ROUNDS):
         name = experiment_stages.round_name(index + 1)
         documents = machine.documents(name)
@@ -101,11 +102,13 @@ def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
                 files = reference_documents[reference_runs[file_setting(run)]].rows
                 [row] = documents[run.name].rows
                 differences.setdefault((run.encoder.codec, run.encoder.settings["effort"]),
-                                       []).extend(
-                    encode["bytes"] / files[encode["input"]]["bytes"] - 1
+                                       set()).update(
+                    (run.rate_setting, encode["input"],
+                     encode["bytes"] / files[encode["input"]]["bytes"] - 1)
                     for encode in row["encodes"])
-    return [{"codec": codec, "effort": effort, **_summary(values)}
-            for (codec, effort), values in sorted(differences.items())]
+    return [{"codec": codec, "effort": effort,
+             **_summary(difference for _, _, difference in files_of_effort)}
+            for (codec, effort), files_of_effort in sorted(differences.items())]
 
 
 def _compare_ssimulacra2(machine: _Machine, reference: _Machine) -> list[dict]:

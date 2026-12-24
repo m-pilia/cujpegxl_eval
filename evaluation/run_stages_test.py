@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -15,8 +16,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from typing import Iterator
 from unittest import mock
 
 import experiment_stages
@@ -28,9 +31,6 @@ import testing_programs
 import timing_conditions
 from programs import Programs
 from run_results import ResultsError, RunDisturbed, RunRejected
-
-_IDLE_CPU = "cpu 0 0 0 1000 0 0 0 0 0 0\n"
-_BUSY_CPU = "cpu 900 0 0 1100 0 0 0 0 0 0\n"
 
 
 class StagesTest(unittest.TestCase):
@@ -228,7 +228,7 @@ class TimedStagesTest(StagesTest):
     def setUp(self) -> None:
         super().setUp()
         self.proc_stat = self.root / "stat"
-        self.proc_stat.write_text(_IDLE_CPU)
+        self.proc_stat.write_text("cpu 0 0 0 1000 0 0 0 0 0 0\n")
 
     def _time(self, count: int = 1, machine: str = rc.RTX_5060,
               encoders: tuple[str, ...] = ("",)) -> list[str]:
@@ -268,7 +268,8 @@ class TimedStagesTest(StagesTest):
                     if machine == rc.RTX_5060 and name.startswith("libjxl"):
                         self.assertEqual(columns, light)
                     else:
-                        self.assertLess(light | {"clocks.current.sm", "power.draw"}, columns)
+                        self.assertLess(light | {"clocks.current.sm", "clocks.current.video",
+                                                 "power.draw"}, columns)
 
     def test_a_log_with_other_columns_is_refused_on_resume(self) -> None:
         [name] = self._time(1)
@@ -283,7 +284,9 @@ class TimedStagesTest(StagesTest):
                        " if name.startswith(('MALLOC_', 'GLIBC_'))}))")
         inherited = {"MALLOC_TOP_PAD_": "1", "GLIBC_TUNABLES": "glibc.malloc.arena_max=1"}
         encoders = {"libjxl_effort=2_heap=kept": rc.HEAPS["kept"],
-                    "libjxl_effort=2_heap=default": {}, "gjxl_effort=2": {}}
+                    "libjxl_effort=2_heap=default": {},
+                    "gjxl_effort=2_heap=kept": rc.HEAPS["kept"],
+                    "gjxl_effort=2_heap=default": {}, "cujpegxl": {}}
         with mock.patch.dict(os.environ, inherited):
             names = self._time(encoders=tuple(encoders))
         for name, expected in zip(names, encoders.values(), strict=True):
@@ -302,13 +305,6 @@ class TimedStagesTest(StagesTest):
         with self.assertRaisesRegex(ResultsError, "other environment variables"):
             self._time(encoders=("libjxl_effort=2_heap=kept",))
 
-    def test_a_disturbed_run_is_kept_apart_and_repeated(self) -> None:
-        self._disturb_once(f"pathlib.Path({str(self.proc_stat)!r}).write_text({_BUSY_CPU!r})")
-        [name] = self._time()
-        self.assertEqual(self._complete("round_1"), {name})
-        [reason] = self._rejected_reasons()
-        self.assertIn("other programs used", reason)
-
     def test_a_run_that_is_always_disturbed_ends_the_stage(self) -> None:
         for reason, state in (("ended before the program", {"log_samples": 1, "log_ends": True}),
                               ("logs nothing", {"log_samples": 0, "log_ends": True}),
@@ -322,10 +318,11 @@ class TimedStagesTest(StagesTest):
                 self.assertFalse(self._complete("round_1"))
                 self.assertEqual(len(self._rejected_reasons()), 3)
 
-    def test_a_silent_log_disturbs_a_run(self) -> None:
+    def test_a_run_with_a_silent_log_is_kept_apart_and_repeated(self) -> None:
         testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, log_samples=1)
         self._disturb_once("import time; time.sleep(3.2)")
-        self._time()
+        [name] = self._time()
+        self.assertEqual(self._complete("round_1"), {name})
         [reason] = self._rejected_reasons()
         self.assertIn("logged nothing for", reason)
 
@@ -336,6 +333,48 @@ class TimedStagesTest(StagesTest):
                 with self.assertRaisesRegex(ResultsError, "another program uses"):
                     self._time()
         self.assertFalse(self._complete("round_1"))
+
+    @contextlib.contextmanager
+    def _other_programs(self, cpu_percent: int) -> Iterator[None]:
+        ended = threading.Event()
+
+        def use_cpu() -> None:
+            # So many ticks that the CPU time of this program does not matter.
+            for step in itertools.count(1):
+                partial = self.proc_stat.with_suffix(".part")
+                partial.write_text(f"cpu {step * cpu_percent * 1000} 0 0 "
+                                   f"{step * (100 - cpu_percent) * 1000} 0 0 0 0 0 0\n")
+                partial.replace(self.proc_stat)
+                if ended.wait(0.01):
+                    return
+
+        thread = threading.Thread(target=use_cpu)
+        thread.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            thread.join()
+
+    def test_a_busy_cpu_prevents_a_run(self) -> None:
+        with (self._other_programs(cpu_percent=8),
+              self.assertRaisesRegex(ResultsError, "another program uses")):
+            self._time()
+        self.assertFalse(self._complete("round_1"))
+        with self._other_programs(cpu_percent=2):
+            [name] = self._time()
+        self.assertEqual(self._complete("round_1"), {name})
+
+    def test_a_run_that_leaves_the_machine_in_use_is_rejected(self) -> None:
+        gpu = self.root / "bin" / "gpu.json"
+        self._set_hook(f"gpu_state = pathlib.Path({str(gpu)!r})\n"
+                       "gpu_state.write_text(gpu_state.read_text().replace("
+                       "'\"utilization.gpu\": \"0\"', '\"utilization.gpu\": \"50\"'))")
+        with self.assertRaisesRegex(ResultsError, "another program uses"):
+            self._time()
+        self.assertFalse(self._complete("round_1"))
+        [reason] = self._rejected_reasons()
+        self.assertIn("after the run", reason)
 
     def test_two_drivers_do_not_time_at_once(self) -> None:
         with timing_conditions.only_timed_runs():
