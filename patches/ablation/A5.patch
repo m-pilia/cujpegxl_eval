@@ -1,0 +1,45 @@
+--- a/src/xyb_impl.cuh
++++ b/src/xyb_impl.cuh
+@@ -25,25 +25,15 @@
+ constexpr float M21{0.20476744424496821f};
+ constexpr float M22{1.0f - M20 - M21};
+ constexpr float OPSIN_BIAS{0.0037930732552754493f};
+-constexpr float THIRD{1.0f / 3.0f};
+-// The correctly rounded cube root of OPSIN_BIAS, which pow_normal(OPSIN_BIAS,
+-// THIRD) returns.
++// The correctly rounded cube root of OPSIN_BIAS, which cbrtf returns.
+ constexpr float CBRT_OPSIN_BIAS{0x1.3f64eap-3f};
+ 
+ constexpr float CHROMA_CENTER{128.0f / 255.0f};
+ 
+-// libdevice's __powf without its handling of denormal, zero, negative and
+-// infinite operands: the flushing lg2 and ex2 give libdevice's results while the
+-// lg2 operand is normal and the ex2 operand is at least -126.
+-__device__ inline float pow_normal(float base, float exponent) {
+-    return __nvvm_ex2_approx_ftz_f(exponent * __nvvm_lg2_approx_ftz_f(base));
+-}
+-
+-// The power's base is at least 0.055 / 1.055 for encoded in [0, 1], where the
+-// result is in [0, 1].
++// For encoded in [0, 1], where the result is in [0, 1].
+ __device__ inline float srgb_to_linear(float encoded) {
+     return encoded <= 0.04045f ? encoded * (1.0f / 12.92f)
+-                               : pow_normal((encoded + 0.055f) * (1.0f / 1.055f), 2.4f);
++                               : exp2f(2.4f * log2f((encoded + 0.055f) * (1.0f / 1.055f)));
+ }
+ 
+ __device__ inline float clamp01(float v) {
+@@ -71,10 +61,9 @@
+     const float r{rgb.x};
+     const float g{rgb.y};
+     const float b{rgb.z};
+-    // r, g and b are non-negative, so the mixes are at least OPSIN_BIAS.
+-    const float m0{pow_normal(M00 * r + M01 * g + M02 * b + OPSIN_BIAS, THIRD) - CBRT_OPSIN_BIAS};
+-    const float m1{pow_normal(M10 * r + M11 * g + M12 * b + OPSIN_BIAS, THIRD) - CBRT_OPSIN_BIAS};
+-    const float m2{pow_normal(M20 * r + M21 * g + M22 * b + OPSIN_BIAS, THIRD) - CBRT_OPSIN_BIAS};
++    const float m0{cbrtf(M00 * r + M01 * g + M02 * b + OPSIN_BIAS) - CBRT_OPSIN_BIAS};
++    const float m1{cbrtf(M10 * r + M11 * g + M12 * b + OPSIN_BIAS) - CBRT_OPSIN_BIAS};
++    const float m2{cbrtf(M20 * r + M21 * g + M22 * b + OPSIN_BIAS) - CBRT_OPSIN_BIAS};
+ 
+     return {0.5f * (m0 - m1), 0.5f * (m0 + m1), m2};
+ }

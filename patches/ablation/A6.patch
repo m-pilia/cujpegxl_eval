@@ -1,0 +1,919 @@
+--- a/src/BUILD.bazel
++++ b/src/BUILD.bazel
+@@ -362,7 +362,6 @@
+     copts = RUNTIME_COPTS,
+     deps = [
+         ":dct_impl",
+-        ":dct_mma_impl",
+         ":frontend_source",
+         ":gpu_arch",
+         ":quant_consts",
+--- a/src/frame_encoder.cu
++++ b/src/frame_encoder.cu
+@@ -19,8 +19,6 @@
+ 
+ #include <cuda_runtime.h>
+ 
+-#include <cuda_fp16.h>
+-
+ #include "ac_clustering.h"
+ #include "coeff_order.h"
+ #include "entropy.h"
+@@ -192,7 +190,7 @@
+ struct FrameBuffers {
+     // The texture-readable copies of the semi-planar formats' planes.
+     std::array<std::uint8_t*, 2> aligned_planes{};
+-    __half* coeffs{nullptr};
++    float* coeffs{nullptr};
+     std::int8_t* acs{nullptr};
+     std::int8_t* ytox_map{nullptr};
+     std::int8_t* ytob_map{nullptr};
+@@ -249,7 +247,7 @@
+                                                      plane_rows(LUMA_PLANE, height)),
+                            carver.take<std::uint8_t>(aligned_plane_pitch(width) *
+                                                      plane_rows(CHROMA_420_PLANE, height))},
+-        .coeffs = carver.take<__half>(3 * blocks * COEFFS_PER_BLOCK),
++        .coeffs = carver.take<float>(3 * blocks * COEFFS_PER_BLOCK),
+         .acs = carver.take<std::int8_t>(blocks),
+         .ytox_map = carver.take<std::int8_t>(color_tiles),
+         .ytob_map = carver.take<std::int8_t>(color_tiles),
+--- a/src/frontend_fused.cu
++++ b/src/frontend_fused.cu
+@@ -13,7 +13,6 @@
+ 
+ #include "adaptive_quant_impl.cuh"
+ #include "dct_impl.cuh"
+-#include "dct_mma_impl.cuh"
+ #include "dequant_weight_pairs.h"
+ #include "frontend_source.cuh"
+ #include "gaborish.h"
+@@ -53,11 +52,9 @@
+     TILE_FLOATS + PAD_SAMPLES + 2 * CELLS * CELLS + 6 * TB * TB;
+ // The selection's horizontal-pass rows of each candidate size N start at sharp
+ // Y, which they overlap, with vector v at v * (N + 1): the lanes of a warp
+-// reading consecutive vectors hit distinct banks. With DCT_MMA, the candidates'
+-// coefficients are staged after sharp Y instead (see stage_index). The
+-// quantization products follow (see init_quant_products), then the selection
+-// words: the 8x8 and 16x16 costs, the 32x32 partial distortions and rates, and
+-// the region layout.
++// reading consecutive vectors hit distinct banks. The quantization products
++// follow (see init_quant_products), then the selection words: the 8x8 and 16x16
++// costs, the 32x32 partial distortions and rates, and the region layout.
+ constexpr int SELECT_ROWS16_OFFSET = 32 * (32 + 1);
+ constexpr int SELECT_ROWS8_OFFSET = SELECT_ROWS16_OFFSET + 64 * (16 + 1);
+ constexpr int QUANT_PRODUCTS_OFFSET = SELECT_ROWS8_OFFSET + 128 * (8 + 1);
+@@ -267,20 +264,15 @@
+     return static_cast<int>((layout >> (8 * q)) & 0xffu);
+ }
+ 
+-// The halves are stored as packed words: an aggregate of __half2 would be
+-// assigned member by member, one 32-bit store each.
+-__device__ inline void store_half8(__half* dst, const float* v) {
+-    *reinterpret_cast<uint4*>(dst) = make_uint4(pack_half2(v[0], v[1]), pack_half2(v[2], v[3]),
+-                                                pack_half2(v[4], v[5]), pack_half2(v[6], v[7]));
++__device__ inline void store_floats4(float* dst, const float* v) {
++    *reinterpret_cast<float4*>(dst) = make_float4(v[0], v[1], v[2], v[3]);
+ }
+ 
+-__device__ inline void store_half4(__half* dst, const float* v) {
+-    *reinterpret_cast<uint2*>(dst) = make_uint2(pack_half2(v[0], v[1]), pack_half2(v[2], v[3]));
++__device__ inline void store_floats8(float* dst, const float* v) {
++    store_floats4(dst, v);
++    store_floats4(dst + 4, v + 4);
+ }
+ 
+-// With fp16_math, the 32x32 Y candidate and the X and B transforms run on the
+-// tensor cores (dct_mma_impl.cuh).
+-constexpr bool DCT_MMA{COMPILED_FP16_MATH};
+ // With fp16_math, parts of the adaptive quantization and the X/B gaborish run
+ // in half2 arithmetic, whose throughput on sm_61 is 1/64 of FP32.
+ constexpr bool HALF2_FRONTEND{COMPILED_FP16_MATH};
+@@ -341,150 +333,6 @@
+     return __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 1));
+ }
+ 
+-// Not const: a const table is placed in the constant bank, whose loads
+-// serialize over the lanes' distinct addresses.
+-[[maybe_unused]] __device__ Dct32MmaBasis DCT32_BASIS{DCT32_MMA_BASIS};
+-// The region transform bases of DCT16 (0) and DCT8 (1) quadrants.
+-[[maybe_unused]] __device__ RegionMmaBasis REGION_BASES[2]{REGION_MMA_BASIS_DCT16,
+-                                                           REGION_MMA_BASIS_DCT8};
+-
+-// Entry of coefficient (fx, fy) of the side-n transforms of a quadrant, relative
+-// to the quadrant's first entry: for DCT8s, frequency (fx % 8, fy % 8) of block
+-// (fx / 8, fy / 8).
+-constexpr int quadrant_entry(int n, int fx, int fy) {
+-    return n == 16 ? 16 * fx + fy : 64 * (2 * (fy / 8) + fx / 8) + 8 * (fx % 8) + fy % 8;
+-}
+-
+-// Whether index(a, lane, i) = index(a, lane, 0) + index(0, 0, i) for every
+-// a < A, lane and i < I: a lane's accesses then take one base address and
+-// immediate offsets.
+-template <int A, int I, typename Index>
+-constexpr bool splits_into_base_and_offsets(Index index) {
+-    for (int a{0}; a < A; ++a) {
+-        for (int lane{0}; lane < 32; ++lane) {
+-            for (int i{0}; i < I; ++i) {
+-                if (index(a, lane, i) != index(a, lane, 0) + index(0, 0, i)) {
+-                    return false;
+-                }
+-            }
+-        }
+-    }
+-    return true;
+-}
+-
+-// Whether the 32 lanes' accesses to the halves at index(a, lane, i) hit
+-// distinct shared-memory banks or share words, for every a < A and i < I.
+-template <int A, int I, typename Index>
+-constexpr bool half_accesses_conflict_free(Index index) {
+-    for (int a{0}; a < A; ++a) {
+-        for (int i{0}; i < I; ++i) {
+-            for (int l1{0}; l1 < 32; ++l1) {
+-                for (int l2{0}; l2 < l1; ++l2) {
+-                    const int w1{index(a, l1, i) / 2};
+-                    const int w2{index(a, l2, i) / 2};
+-                    if (w1 != w2 && w1 % 32 == w2 % 32) {
+-                        return false;
+-                    }
+-                }
+-            }
+-        }
+-    }
+-    return true;
+-}
+-
+-// With DCT_MMA, each candidate size's Y coefficients are staged as halves in
+-// its buffer, entry e of the region layout (quadrant_entry, quadrant q from
+-// 256 q; a DCT32 at 32 fx + fy) at half stage_index(e), so that eight entries
+-// from a multiple of 8 are one aligned 16-byte load.
+-constexpr int stage_index(int e) {
+-    return e + 8 * (e / 64);
+-}
+-
+-constexpr int STAGE_FLOATS{stage_index(TILE_SAMPLES) / 2};
+-constexpr int STAGE8_OFFSET{TILE_FLOATS};
+-constexpr int STAGE16_OFFSET{STAGE8_OFFSET + STAGE_FLOATS};
+-constexpr int STAGE32_OFFSET{STAGE16_OFFSET + STAGE_FLOATS};
+-static_assert(STAGE8_OFFSET % 4 == 0 && STAGE_FLOATS % 4 == 0 &&
+-              STAGE32_OFFSET + STAGE_FLOATS <= QUANT_PRODUCTS_OFFSET);
+-
+-// Staging index of y[i] of lane `lane`: of the side-N region transform of
+-// quadrant q, or of 32x32 warp half `part`.
+-template <int N>
+-constexpr int quadrant_stage_index(int q, int lane, int i) {
+-    return stage_index(256 * q +
+-                       quadrant_entry(N, region_mma_fx(N, lane, i), region_mma_fy(N, lane, i)));
+-}
+-
+-constexpr int whole32_stage_index(int part, int lane, int i) {
+-    return stage_index(32 * dct32_mma_fx(lane, i) + dct32_mma_fy(part, lane, i));
+-}
+-
+-static_assert(splits_into_base_and_offsets<4, 8>(quadrant_stage_index<8>) &&
+-              half_accesses_conflict_free<4, 8>(quadrant_stage_index<8>));
+-static_assert(splits_into_base_and_offsets<4, 8>(quadrant_stage_index<16>) &&
+-              half_accesses_conflict_free<4, 8>(quadrant_stage_index<16>));
+-static_assert(splits_into_base_and_offsets<2, 16>(whole32_stage_index) &&
+-              half_accesses_conflict_free<2, 16>(whole32_stage_index));
+-
+-// The quant_products entry of y[i] of lane `lane` of a side-N region transform.
+-template <int N>
+-constexpr int region_products_index(int, int lane, int i) {
+-    return quant_products_entry(N, region_mma_fx(N, lane, i) % N, region_mma_fy(N, lane, i) % N);
+-}
+-
+-static_assert(splits_into_base_and_offsets<1, 8>(region_products_index<8>));
+-static_assert(splits_into_base_and_offsets<1, 8>(region_products_index<16>));
+-
+-// lanes[i]: the lanes whose y[i] of a side-N region transform lies in the LLF
+-// corner of its transform.
+-struct RegionLlfLanes {
+-    std::uint32_t lanes[8];
+-};
+-
+-template <int N>
+-constexpr RegionLlfLanes make_region_llf_lanes() {
+-    RegionLlfLanes llf{};
+-    for (int i{0}; i < 8; ++i) {
+-        for (int lane{0}; lane < 32; ++lane) {
+-            if (in_llf(N, region_mma_fx(N, lane, i) % N, region_mma_fy(N, lane, i) % N)) {
+-                llf.lanes[i] |= 1u << lane;
+-            }
+-        }
+-    }
+-    return llf;
+-}
+-
+-template <int N>
+-inline constexpr RegionLlfLanes REGION_LLF_LANES{make_region_llf_lanes<N>()};
+-
+-// Full-warp sums of v[0], ..., v[V - 1] as one reduce-scatter: returns on lane
+-// l the sum of v[l / (32 / V)]. Each halving step keeps the half of the values
+-// selected by the lane's next bit and adds the partner's copy of that half.
+-template <int V>
+-__device__ __forceinline__ float warp_reduce_scatter(float (&v)[V], int lane) {
+-    static_assert(V >= 1 && V <= 32 && (V & (V - 1)) == 0);
+-#pragma unroll
+-    for (int step{1}; step < V; step *= 2) {
+-        const int h{V / (2 * step)};
+-        const int off{16 / step};
+-        const bool upper{(lane & off) != 0};
+-#pragma unroll
+-        for (int k{0}; k < h; ++k) {
+-            // Loaded first: a conditional between the elements themselves
+-            // would select their addresses and place v in local memory.
+-            const float lo{v[k]};
+-            const float hi{v[h + k]};
+-            v[k] = (upper ? hi : lo) + __shfl_xor_sync(0xffffffffu, upper ? lo : hi, off);
+-        }
+-    }
+-    float sum{v[0]};
+-#pragma unroll
+-    for (int off{16 / V}; off > 0; off /= 2) {
+-        sum += __shfl_xor_sync(0xffffffffu, sum, off);
+-    }
+-    return sum;
+-}
+-
+ constexpr float INF_COST{1.0e30f};
+ 
+ // The selection words: the 8x8 costs of quadrant q in cost8[4 q + 2 dy + dx],
+@@ -506,104 +354,16 @@
+     return {cost8, cost16, dist32, rate32, reinterpret_cast<std::uint32_t*>(rate32 + 2)};
+ }
+ 
+-// The side-N candidates of Y quadrant q on the tensor cores, from the operands
+-// of region_mma_operands: stages their coefficients and writes their costs.
+-template <int N>
+-__device__ __forceinline__ void quadrant_candidates_mma(const std::uint32_t (&x_ops)[4],
+-                                                        float offset, int q, int lane,
+-                                                        const float2* __restrict__ quant_products,
+-                                                        float* __restrict__ select,
+-                                                        const SelectWords& words, int tile_bw,
+-                                                        int tile_bh, float lambda) {
+-    // The DCT8 blocks 2 dy + dx, or the one DCT16.
+-    constexpr int TRANSFORMS{N == 8 ? 4 : 1};
+-    float y[8];
+-    region_mma_from_operands(REGION_BASES[N == 16 ? 0 : 1], N, x_ops, offset, lane, y);
+-    __half* stage{reinterpret_cast<__half*>(select + (N == 8 ? STAGE8_OFFSET : STAGE16_OFFSET)) +
+-                  quadrant_stage_index<N>(q, lane, 0)};
+-    const float2* products{quant_products + region_products_index<N>(0, lane, 0)};
+-    float sums[2 * TRANSFORMS]{};
+-#pragma unroll
+-    for (int i{0}; i < 8; ++i) {
+-        stage[quadrant_stage_index<N>(0, 0, i)] = __float2half_rn(y[i]);
+-        const int t{N == 8 ? 2 * (region_mma_fy(8, 0, i) / 8) + region_mma_fx(8, 0, i) / 8 : 0};
+-        // A zero coefficient adds nothing, which excludes the LLF corner.
+-        const bool llf{(REGION_LLF_LANES<N>.lanes[i] >> lane & 1u) != 0};
+-        accumulate_coeff_cost(llf ? 0.0f : y[i], products[region_products_index<N>(0, 0, i)],
+-                              sums[t], sums[TRANSFORMS + t]);
+-    }
+-    // Lanes 32 / (2 TRANSFORMS) apart hold the distortions of consecutive
+-    // transforms, lanes 16 apart a transform's distortion and rate.
+-    const float dist{warp_reduce_scatter(sums, lane)};
+-    const float rate{__shfl_xor_sync(0xffffffffu, dist, 16)};
+-    constexpr int LANES_PER_SUM{32 / (2 * TRANSFORMS)};
+-    if (lane < 16 && lane % LANES_PER_SUM == 0) {
+-        const int t{lane / LANES_PER_SUM};
+-        const int bx{2 * (q % 2) + (N == 8 ? t % 2 : 0)};
+-        const int by{2 * (q / 2) + (N == 8 ? t / 2 : 0)};
+-        const bool fits{bx + N / 8 <= tile_bw && by + N / 8 <= tile_bh};
+-        float* cost{N == 8 ? words.cost8 + 4 * q + t : words.cost16 + q};
+-        *cost = fits ? candidate_cost(N, dist, rate, lambda) : INF_COST;
+-    }
+-}
+-
+-// The candidates on the tensor cores: warp w < 4 takes quadrant w at both sizes
+-// from one operand load, warps 6-7 the 32x32 coefficient rows fy in
+-// [16 (w - 6), 16 (w - 6) + 16). Each stages its coefficients and writes its
+-// costs.
+-[[maybe_unused]] __device__ __forceinline__ void select_candidates_mma(float* __restrict__ select,
+-                                                                       const SelectWords& words,
+-                                                                       int tile_bw, int tile_bh,
+-                                                                       float lambda, int warp,
+-                                                                       int lane) {
+-    const float* sharp_y{select};
+-    const float2* quant_products{reinterpret_cast<const float2*>(select + QUANT_PRODUCTS_OFFSET)};
+-    if (warp < 4) {
+-        std::uint32_t x_ops[4];
+-        const float offset{region_mma_operands(
+-            sharp_y + 16 * (warp / 2) * TILE_STRIDE + 16 * (warp % 2), TILE_STRIDE, lane, x_ops)};
+-        quadrant_candidates_mma<8>(x_ops, offset, warp, lane, quant_products, select, words,
+-                                   tile_bw, tile_bh, lambda);
+-        quadrant_candidates_mma<16>(x_ops, offset, warp, lane, quant_products, select, words,
+-                                    tile_bw, tile_bh, lambda);
+-    } else if (warp >= 6) {
+-        const int part{warp - 6};
+-        std::uint32_t u[2][4];
+-        const float offset{dct32_mma_vertical(DCT32_BASIS, sharp_y, TILE_STRIDE, part, lane, u)};
+-        float c[16];
+-        dct32_mma_horizontal(DCT32_BASIS, u, part, lane, offset, c);
+-        __half* stage{reinterpret_cast<__half*>(select + STAGE32_OFFSET) +
+-                      whole32_stage_index(part, lane, 0)};
+-        float dist{0.0f};
+-        float rate{0.0f};
+-#pragma unroll
+-        for (int m{0}; m < 16; ++m) {
+-            stage[whole32_stage_index(0, 0, m)] = __float2half_rn(c[m]);
+-            const int fx{dct32_mma_fx(lane, m)};
+-            const int fy{dct32_mma_fy(part, lane, m)};
+-            if (!in_llf(32, fx, fy)) {
+-                accumulate_coeff_cost(c[m], quant_products[quant_products_entry(32, fx, fy)], dist,
+-                                      rate);
+-            }
+-        }
+-        dist = lane_group_sum<32>(dist);
+-        rate = lane_group_sum<32>(rate);
+-        if (lane == 0) {
+-            words.dist32[part] = dist;
+-            words.rate32[part] = rate;
+-        }
+-    }
+-}
+-
+ // The candidates with butterfly DCTs. Each warp takes one candidate size: warps
+ // 0-3 the 8x8 candidates of tile column block w, warps 4-5 the 16x16
+ // candidates of tile column half w - 4, warps 6-7 the even and odd frequencies
+ // of the 32x32 candidate. A lane transforms one N-vector per pass: a tile row,
+ // then the rows of one fx, whose coefficients it keeps in c: (fx, fy) in
+ // c[fy], or c[m] for fy = 2 m + w - 6 of the 32x32 candidate.
+-[[maybe_unused]] __device__ __forceinline__ void select_candidates_butterfly(
+-    float* __restrict__ select, const SelectWords& words, int tile_bw, int tile_bh, float lambda,
+-    int warp, int lane, float (&c)[16]) {
++__device__ __forceinline__ void select_candidates_butterfly(float* __restrict__ select,
++                                                            const SelectWords& words, int tile_bw,
++                                                            int tile_bh, float lambda, int warp,
++                                                            int lane, float (&c)[16]) {
+     const float* sharp_y{select};
+     float* rows32{select};
+     float* rows16{select + SELECT_ROWS16_OFFSET};
+@@ -787,43 +547,12 @@
+     return *layout_word;
+ }
+ 
+-// Stores the chosen staged Y coefficients: thread t < 128 the layout's entries
+-// [8 t, 8 t + 8).
+-[[maybe_unused]] __device__ __forceinline__ void store_staged_y(
+-    const float* __restrict__ select, std::uint32_t layout, std::size_t rbx, std::size_t rby,
+-    std::size_t bw, int tile_bw, int tile_bh, __half* __restrict__ y_plane, int tid) {
+-    if (tid >= 128) {
+-        return;
+-    }
+-    const int k{8 * tid};
+-    const int q{k / 256};
+-    const int n{layout == WHOLE32_LAYOUT ? 32 : quadrant_side(layout, q)};
+-    const int stage_offset{n == 8 ? STAGE8_OFFSET : n == 16 ? STAGE16_OFFSET : STAGE32_OFFSET};
+-    const uint4 halves{*reinterpret_cast<const uint4*>(
+-        reinterpret_cast<const __half*>(select + stage_offset) + stage_index(k))};
+-    const std::size_t qbx{rbx + 2 * static_cast<std::size_t>(q % 2)};
+-    const std::size_t qby{rby + 2 * static_cast<std::size_t>(q / 2)};
+-    const int block{(k % 256) / 64};
+-    if (n == 32) {
+-        *reinterpret_cast<uint4*>(
+-            y_plane + covered_plane_slot(32, rbx, rby, bw, static_cast<std::size_t>(k))) = halves;
+-    } else if (n == 16) {
+-        *reinterpret_cast<uint4*>(
+-            y_plane + covered_plane_slot(16, qbx, qby, bw, static_cast<std::size_t>(k % 256))) =
+-            halves;
+-    } else if (n == 8 && 2 * (q % 2) + block % 2 < tile_bw && 2 * (q / 2) + block / 2 < tile_bh) {
+-        *reinterpret_cast<uint4*>(y_plane +
+-                                  covered_plane_slot(8, qbx + static_cast<std::size_t>(block % 2),
+-                                                     qby + static_cast<std::size_t>(block / 2), bw,
+-                                                     static_cast<std::size_t>(k % 64))) = halves;
+-    }
+-}
+-
+ // Stores the chosen Y coefficients of select_candidates_butterfly.
+-[[maybe_unused]] __device__ __forceinline__ void store_butterfly_y(
+-    float* __restrict__ select, std::uint32_t layout, std::size_t rbx, std::size_t rby,
+-    std::size_t bw, int tile_bw, int tile_bh, const float (&c)[16], __half* __restrict__ y_plane,
+-    int warp, int lane, int tid) {
++__device__ __forceinline__ void store_butterfly_y(float* __restrict__ select, std::uint32_t layout,
++                                                  std::size_t rbx, std::size_t rby, std::size_t bw,
++                                                  int tile_bw, int tile_bh, const float (&c)[16],
++                                                  float* __restrict__ y_plane, int warp, int lane,
++                                                  int tid) {
+     float* rows32{select};
+     if (layout == WHOLE32_LAYOUT) {
+         // Gathered in rows32 for coalesced stores, four per thread.
+@@ -835,33 +564,32 @@
+         }
+         __syncthreads();
+         const int e{4 * tid};
+-        store_half4(y_plane + covered_plane_slot(32, rbx, rby, bw, static_cast<std::size_t>(e)),
+-                    rows32 + (e / 32) * 33 + e % 32);
++        store_floats4(y_plane + covered_plane_slot(32, rbx, rby, bw, static_cast<std::size_t>(e)),
++                      rows32 + (e / 32) * 33 + e % 32);
+     } else if (warp < 4) {
+         const int rb{lane / 8};
+         const int fx{lane % 8};
+         if (quadrant_side(layout, 2 * (rb / 2) + warp / 2) == 8 && warp < tile_bw && rb < tile_bh) {
+-            store_half8(y_plane + covered_plane_slot(8, rbx + static_cast<std::size_t>(warp),
+-                                                     rby + static_cast<std::size_t>(rb), bw,
+-                                                     static_cast<std::size_t>(8 * fx)),
+-                        c);
++            store_floats8(y_plane + covered_plane_slot(8, rbx + static_cast<std::size_t>(warp),
++                                                       rby + static_cast<std::size_t>(rb), bw,
++                                                       static_cast<std::size_t>(8 * fx)),
++                          c);
+         }
+     } else if (warp < 6) {
+         const int ch{warp - 4};
+         const int rb{lane / 16};
+         const int fx{lane % 16};
+         if (quadrant_side(layout, 2 * rb + ch) == 16) {
+-            __half* dst{y_plane + covered_plane_slot(16, rbx + 2 * static_cast<std::size_t>(ch),
+-                                                     rby + 2 * static_cast<std::size_t>(rb), bw,
+-                                                     static_cast<std::size_t>(16 * fx))};
+-            store_half8(dst, c);
+-            store_half8(dst + 8, c + 8);
++            float* dst{y_plane + covered_plane_slot(16, rbx + 2 * static_cast<std::size_t>(ch),
++                                                    rby + 2 * static_cast<std::size_t>(rb), bw,
++                                                    static_cast<std::size_t>(16 * fx))};
++            store_floats8(dst, c);
++            store_floats8(dst + 8, c + 8);
+         }
+     }
+ }
+ 
+-// Selects the tile's Y transforms: with DCT_MMA the candidates run on the
+-// tensor cores, otherwise as butterflies. Returns the region layout (see
++// Selects the tile's Y transforms. Returns the region layout (see
+ // decide_layout); only the chosen transforms' Y coefficients are stored to
+ // y_plane. Inlined, it keeps the kernel's range of tid, so the lane and warp
+ // arithmetic stays unsigned.
+@@ -870,25 +598,16 @@
+                                                            std::size_t bw, int tile_bw, int tile_bh,
+                                                            float lambda,
+                                                            std::int8_t* __restrict__ acs,
+-                                                           __half* __restrict__ y_plane, int tid) {
++                                                           float* __restrict__ y_plane, int tid) {
+     const SelectWords words{select_words(select)};
+     const int lane{tid % 32};
+     const int warp{tid / 32};
+-    if constexpr (DCT_MMA) {
+-        select_candidates_mma(select, words, tile_bw, tile_bh, lambda, warp, lane);
+-        const std::uint32_t layout{
+-            decide_layout(words, rbx, rby, bw, tile_bw, tile_bh, lambda, acs, warp, lane)};
+-        store_staged_y(select, layout, rbx, rby, bw, tile_bw, tile_bh, y_plane, tid);
+-        return layout;
+-    } else {
+-        float c[16];
+-        select_candidates_butterfly(select, words, tile_bw, tile_bh, lambda, warp, lane, c);
+-        const std::uint32_t layout{
+-            decide_layout(words, rbx, rby, bw, tile_bw, tile_bh, lambda, acs, warp, lane)};
+-        store_butterfly_y(select, layout, rbx, rby, bw, tile_bw, tile_bh, c, y_plane, warp, lane,
+-                          tid);
+-        return layout;
+-    }
++    float c[16];
++    select_candidates_butterfly(select, words, tile_bw, tile_bh, lambda, warp, lane, c);
++    const std::uint32_t layout{
++        decide_layout(words, rbx, rby, bw, tile_bw, tile_bh, lambda, acs, warp, lane)};
++    store_butterfly_y(select, layout, rbx, rby, bw, tile_bw, tile_bh, c, y_plane, warp, lane, tid);
++    return layout;
+ }
+ 
+ // Shared-memory index of region entry k (a horizontal-pass row entry or a
+@@ -922,10 +641,9 @@
+ };
+ 
+ // Horizontal pass of the X and B transforms of the region into rows.
+-[[maybe_unused]] __device__ __forceinline__ void region_rows(ChannelPair<const float> sharp,
+-                                                             ChannelPair<float> rows,
+-                                                             std::uint32_t layout, int tile_bw,
+-                                                             int tile_bh, int warp, int lane) {
++__device__ __forceinline__ void region_rows(ChannelPair<const float> sharp, ChannelPair<float> rows,
++                                            std::uint32_t layout, int tile_bw, int tile_bh,
++                                            int warp, int lane) {
+     if (layout == WHOLE32_LAYOUT) {
+         if (warp < 4) {
+             const int c{warp / 2};
+@@ -967,11 +685,9 @@
+ 
+ // Vertical pass of the X and B transforms of the region from rows into
+ // coefficients.
+-[[maybe_unused]] __device__ __forceinline__ void region_coeffs(ChannelPair<const float> rows,
+-                                                               std::uint32_t layout, int tile_bw,
+-                                                               int tile_bh,
+-                                                               ChannelPair<float> coeffs, int warp,
+-                                                               int lane) {
++__device__ __forceinline__ void region_coeffs(ChannelPair<const float> rows, std::uint32_t layout,
++                                              int tile_bw, int tile_bh, ChannelPair<float> coeffs,
++                                              int warp, int lane) {
+     if (layout == WHOLE32_LAYOUT) {
+         if (warp < 4) {
+             const int c{warp / 2};
+@@ -1011,86 +727,19 @@
+     }
+ }
+ 
+-// Shared-memory index of y[i] of lane `lane` in the tensor-core X/B pass: of
+-// warp half `part` of a whole DCT32, or of side n in quadrant q.
+-constexpr int whole32_mma_index(int part, int lane, int i) {
+-    return region_row_index(32 * dct32_mma_fx(lane, i) + dct32_mma_fy(part, lane, i));
+-}
+-
+-template <int N>
+-constexpr int quadrant_mma_index(int q, int lane, int i) {
+-    return region_row_index(
+-        256 * q + quadrant_entry(N, region_mma_fx(N, lane, i), region_mma_fy(N, lane, i)));
+-}
+-
+-static_assert(splits_into_base_and_offsets<2, 16>(whole32_mma_index));
+-static_assert(splits_into_base_and_offsets<4, 8>(quadrant_mma_index<16>));
+-static_assert(splits_into_base_and_offsets<4, 8>(quadrant_mma_index<8>));
+-
+-template <int N>
+-__device__ __forceinline__ void store_quadrant_mma(float* __restrict__ coeffs, int q, int lane,
+-                                                   const float (&y)[8]) {
+-    float* dst{coeffs + quadrant_mma_index<N>(q, lane, 0)};
+-#pragma unroll
+-    for (int i{0}; i < 8; ++i) {
+-        dst[quadrant_mma_index<N>(0, 0, i)] = y[i];
+-    }
+-}
+-
+-// The X and B transforms of the region on the tensor cores, from the sharp
+-// planes into coefficients. A whole DCT32 gives warp w < 4 channel w / 2 and
+-// coefficient rows fy in [16 (w % 2), 16 (w % 2) + 16); otherwise warp w takes
+-// quadrant w / 2 and channel w % 2.
+-[[maybe_unused]] __device__ __forceinline__ void region_coeffs_mma(ChannelPair<const float> sharp,
+-                                                                   std::uint32_t layout,
+-                                                                   ChannelPair<float> coeffs,
+-                                                                   int warp, int lane) {
+-    if (layout == WHOLE32_LAYOUT) {
+-        if (warp < 4) {
+-            const int c{warp / 2};
+-            const int part{warp % 2};
+-            std::uint32_t u[2][4];
+-            const float offset{
+-                dct32_mma_vertical(DCT32_BASIS, sharp[c], TILE_STRIDE, part, lane, u)};
+-            float y[16];
+-            dct32_mma_horizontal(DCT32_BASIS, u, part, lane, offset, y);
+-            float* dst{coeffs[c] + whole32_mma_index(part, lane, 0)};
+-#pragma unroll
+-            for (int i{0}; i < 16; ++i) {
+-                dst[whole32_mma_index(0, 0, i)] = y[i];
+-            }
+-        }
+-        return;
+-    }
+-    const int q{warp / 2};
+-    const int c{warp % 2};
+-    const int n{quadrant_side(layout, q)};
+-    if (n == 0) {
+-        return;
+-    }
+-    float y[8];
+-    region_mma(REGION_BASES[n == 16 ? 0 : 1], n,
+-               sharp[c] + 16 * (q / 2) * TILE_STRIDE + 16 * (q % 2), TILE_STRIDE, lane, y);
+-    if (n == 16) {
+-        store_quadrant_mma<16>(coeffs[c], q, lane, y);
+-    } else {
+-        store_quadrant_mma<8>(coeffs[c], q, lane, y);
+-    }
+-}
+-
+ // Stores the region's X and B coefficients to the covered-block planes, eight
+ // consecutive entries per thread: channel tid / 128, entries from
+ // 8 (tid % 128).
+ __device__ __forceinline__ void store_region_coeffs(ChannelPair<const float> coeffs,
+                                                     std::uint32_t layout, std::size_t rbx,
+                                                     std::size_t rby, std::size_t bw, int tile_bw,
+-                                                    int tile_bh, ChannelPair<__half> dst, int tid) {
++                                                    int tile_bh, ChannelPair<float> dst, int tid) {
+     const int c{tid / 128};
+     const int k{8 * (tid % 128)};
+     const float* src{coeffs[c] + region_row_index(k)};
+     if (layout == WHOLE32_LAYOUT) {
+-        store_half8(dst[c] + covered_plane_slot(32, rbx, rby, bw, static_cast<std::size_t>(k)),
+-                    src);
++        store_floats8(dst[c] + covered_plane_slot(32, rbx, rby, bw, static_cast<std::size_t>(k)),
++                      src);
+         return;
+     }
+     const int q{k / 256};
+@@ -1098,15 +747,15 @@
+     const std::size_t qbx{rbx + 2 * static_cast<std::size_t>(q % 2)};
+     const std::size_t qby{rby + 2 * static_cast<std::size_t>(q / 2)};
+     if (n == 16) {
+-        store_half8(
++        store_floats8(
+             dst[c] + covered_plane_slot(16, qbx, qby, bw, static_cast<std::size_t>(k % 256)), src);
+     } else if (n == 8) {
+         const int block{(k % 256) / 64};
+         if (2 * (q % 2) + block % 2 < tile_bw && 2 * (q / 2) + block / 2 < tile_bh) {
+-            store_half8(dst[c] + covered_plane_slot(8, qbx + static_cast<std::size_t>(block % 2),
+-                                                    qby + static_cast<std::size_t>(block / 2), bw,
+-                                                    static_cast<std::size_t>(k % 64)),
+-                        src);
++            store_floats8(dst[c] + covered_plane_slot(8, qbx + static_cast<std::size_t>(block % 2),
++                                                      qby + static_cast<std::size_t>(block / 2), bw,
++                                                      static_cast<std::size_t>(k % 64)),
++                          src);
+         }
+     }
+ }
+@@ -1227,7 +876,7 @@
+ __global__ void __launch_bounds__(FRONTEND_THREADS, FRONTEND_BLOCKS_PER_SM[COMPILED_ARCH])
+     frontend_fused_kernel(Source source, std::size_t bw, std::size_t bh, float km0, float km1,
+                           float km2, float km3, float mul_pb, float add_pb, float qgsf,
+-                          float lambda, __half* __restrict__ coeffs, std::int8_t* __restrict__ acs,
++                          float lambda, float* __restrict__ coeffs, std::int8_t* __restrict__ acs,
+                           float* __restrict__ adaptive_field,
+                           std::uint32_t* __restrict__ field_histogram) {
+     extern __shared__ __align__(16) unsigned char workspace_bytes[];
+@@ -1416,28 +1065,20 @@
+         gaborish_tile(raw_b, tid, [&](int i, float v) { sharp_b[i] = v; });
+     }
+     __syncthreads();
+-    if constexpr (DCT_MMA) {
+-        // The coefficients go to the raw planes, which gaborish has consumed.
+-        region_coeffs_mma({sharp_x, sharp_b}, layout, {raw_x, raw_b}, warp, lane);
+-        __syncthreads();
+-        store_region_coeffs({raw_x, raw_b}, layout, tbx0, tby0, bw, tile_bw, tile_bh,
+-                            {coeffs, coeffs + 2 * cplane}, tid);
+-    } else {
+-        float* rows_b{raw_b + ROWS_B_SKEW};
+-        float* coeffs_b{workspace + COEFFS_B_OFFSET};
+-        region_rows({sharp_x, sharp_b}, {raw_x, rows_b}, layout, tile_bw, tile_bh, warp, lane);
+-        __syncthreads();
+-        region_coeffs({raw_x, rows_b}, layout, tile_bw, tile_bh, {sharp_x, coeffs_b}, warp, lane);
+-        __syncthreads();
+-        store_region_coeffs({sharp_x, coeffs_b}, layout, tbx0, tby0, bw, tile_bw, tile_bh,
+-                            {coeffs, coeffs + 2 * cplane}, tid);
+-    }
++    float* rows_b{raw_b + ROWS_B_SKEW};
++    float* coeffs_b{workspace + COEFFS_B_OFFSET};
++    region_rows({sharp_x, sharp_b}, {raw_x, rows_b}, layout, tile_bw, tile_bh, warp, lane);
++    __syncthreads();
++    region_coeffs({raw_x, rows_b}, layout, tile_bw, tile_bh, {sharp_x, coeffs_b}, warp, lane);
++    __syncthreads();
++    store_region_coeffs({sharp_x, coeffs_b}, layout, tbx0, tby0, bw, tile_bw, tile_bh,
++                        {coeffs, coeffs + 2 * cplane}, tid);
+ }
+ 
+ }  // namespace
+ 
+ bool encode_frontend(const FrontendSource& source, std::size_t width, std::size_t height,
+-                     float distance, __half* coeffs, std::int8_t* acs, float* adaptive_field,
++                     float distance, float* coeffs, std::int8_t* acs, float* adaptive_field,
+                      std::uint32_t* field_histogram, std::int32_t* quant_field,
+                      QuantCalibration* calibration, cudaStream_t stream) {
+     const std::size_t bw{padded_to_blocks(width) / 8};
+--- a/src/frontend_fused.h
++++ b/src/frontend_fused.h
+@@ -7,7 +7,6 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
+-#include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ 
+ #include "frontend_source.h"
+@@ -21,11 +20,11 @@
+ // Fused front end: collapses XYB -> adaptive quant -> gaborish ->
+ // transform selection -> forward DCT into one tile-resident kernel. Each CUDA
+ // block processes a 32x32 pixel region and writes only the adaptive quant field,
+-// transform decisions, and FP16 coefficients to global memory. The quantizer
++// transform decisions, and FP32 coefficients to global memory. The quantizer
+ // calibration and the integer quant field follow from the adaptive field.
+ //
+ // `source` samples the width x height image (see FrontendInput). `distance`
+-// sets the quantizer scales. `coeffs` receives three channel-major FP16
++// sets the quantizer scales. `coeffs` receives three channel-major FP32
+ // covered-block planes, `acs` receives the transform decisions,
+ // `adaptive_field` the per-block float quant field and `quant_field` its
+ // integers under `calibration`, whose global scale is libjxl's for the
+@@ -36,7 +35,7 @@
+ // Deterministic. Enqueues on `stream` without waiting; returns false on a
+ // launch error.
+ bool encode_frontend(const FrontendSource& source, std::size_t width, std::size_t height,
+-                     float distance, __half* coeffs, std::int8_t* acs, float* adaptive_field,
++                     float distance, float* coeffs, std::int8_t* acs, float* adaptive_field,
+                      std::uint32_t* field_histogram, std::int32_t* quant_field,
+                      QuantCalibration* calibration, cudaStream_t stream);
+ 
+--- a/src/frontend_quantize.cu
++++ b/src/frontend_quantize.cu
+@@ -167,8 +167,9 @@
+ constexpr std::uint32_t BLOCK_SLOTS = COEFFS_PER_BLOCK;
+ constexpr std::uint32_t TILE_POSITIONS = TILE_SIDE * TILE_SIDE;
+ constexpr std::uint32_t TILE_SLOTS = TILE_POSITIONS * BLOCK_SLOTS;
+-constexpr std::uint32_t HALVES_PER_VECTOR = sizeof(uint4) / sizeof(__half);
+-constexpr std::uint32_t ROW_VECTORS = TILE_SIDE * BLOCK_SLOTS / HALVES_PER_VECTOR;
++constexpr std::uint32_t COEFFS_PER_VECTOR = sizeof(float4) / sizeof(float);
++constexpr std::uint32_t ROW_VECTORS = TILE_SIDE * BLOCK_SLOTS / COEFFS_PER_VECTOR;
++constexpr std::size_t TILE_COEFFS_BYTES = 3 * TILE_SLOTS * sizeof(float);
+ constexpr std::uint32_t TILE_VECTORS = 3 * TILE_SIDE * ROW_VECTORS;
+ constexpr std::uint32_t QUANT_THREADS = 512;
+ // Bounded by the shared-memory tile; sets the register budget.
+@@ -185,12 +186,12 @@
+ // so that all global loads are in flight before the shared-memory store.
+ // Threads below TILE_POSITIONS also carry the signals of their position.
+ struct TileFetch {
+-    uint4 coeffs[FETCH_VECTORS];
++    float4 coeffs[FETCH_VECTORS];
+     std::int32_t acs;
+     std::int32_t quant_field;
+ };
+ 
+-__device__ inline TileFetch fetch_tile(const __half* __restrict__ coeffs,
++__device__ inline TileFetch fetch_tile(const float* __restrict__ coeffs,
+                                        const std::int8_t* __restrict__ acs,
+                                        const std::int32_t* __restrict__ quant_field,
+                                        std::uint32_t bw, std::uint32_t bh, std::uint32_t cplane,
+@@ -213,10 +214,10 @@
+         const std::uint32_t c{v / (TILE_SIDE * ROW_VECTORS)};
+         const std::uint32_t row{(v / ROW_VECTORS) % TILE_SIDE};
+         const std::uint32_t in_row{v % ROW_VECTORS};
+-        if (row < rows && in_row * HALVES_PER_VECTOR / BLOCK_SLOTS < cols) {
++        if (row < rows && in_row * COEFFS_PER_VECTOR / BLOCK_SLOTS < cols) {
+             const std::uint32_t src{c * cplane + ((tile_by + row) * bw + tile_bx) * BLOCK_SLOTS +
+-                                    in_row * HALVES_PER_VECTOR};
+-            f.coeffs[i] = *reinterpret_cast<const uint4*>(&coeffs[src]);
++                                    in_row * COEFFS_PER_VECTOR};
++            f.coeffs[i] = *reinterpret_cast<const float4*>(&coeffs[src]);
+         }
+     }
+     return f;
+@@ -243,7 +244,7 @@
+ // block 1 is the owner's right neighbour, the next position of the tile, so the
+ // raw index is the slot relative to the owner.
+ template <std::uint32_t M>
+-__device__ inline float dc_from_tile_llf(const __half* llf, const LlfDcTerms& terms) {
++__device__ inline float dc_from_tile_llf(const float* llf, const LlfDcTerms& terms) {
+     float w[M * M];
+ #pragma unroll
+     for (std::uint32_t i{0}; i < M * M; i += 4) {
+@@ -258,7 +259,7 @@
+     for (std::uint32_t fx{0}; fx < M; ++fx) {
+ #pragma unroll
+         for (std::uint32_t fy{0}; fy < M; ++fy) {
+-            value += w[fx * M + fy] * __half2float(llf[fx * 8 * M + fy]);
++            value += w[fx * M + fy] * llf[fx * 8 * M + fy];
+         }
+     }
+     return value;
+@@ -404,7 +405,7 @@
+ // - From the masks, warps 0-1 derive the per-block non-zero counts, and the
+ //   next warps the tile's non-zero counts per coefficient (CoeffOrderStats).
+ __global__ void __launch_bounds__(QUANT_THREADS, QUANT_BLOCKS_PER_SM)
+-    quantize_tile_kernel(const __half* __restrict__ coeffs, const std::int8_t* __restrict__ acs,
++    quantize_tile_kernel(const float* __restrict__ coeffs, const std::int8_t* __restrict__ acs,
+                          const std::int32_t* __restrict__ quant_field,
+                          const LlfDcTerms* __restrict__ dc_terms,
+                          const QuantTables* __restrict__ tables, std::uint32_t bw, std::uint32_t bh,
+@@ -413,7 +414,7 @@
+                          std::int16_t* __restrict__ ac, std::int32_t* __restrict__ dc,
+                          std::int32_t* __restrict__ nz_exact, std::int32_t* __restrict__ nz_grid,
+                          CoeffOrderStats* __restrict__ order_stats) {
+-    __shared__ __align__(16) __half tile_coeffs[3][TILE_SLOTS];
++    extern __shared__ __align__(16) float tile_coeffs[][TILE_SLOTS];
+     __shared__ std::uint64_t tile_llf_mask[TILE_POSITIONS];
+     // The owner's quantizer strength.
+     __shared__ float tile_qgsf[TILE_POSITIONS];
+@@ -468,11 +469,9 @@
+             tile_nz_mask[c][tid] = make_uint2(0, 0);
+         }
+     }
+-    // Indexed as a uint4 array: through __half element addresses, clang splits
+-    // each vector into two repacked 8-byte stores.
+ #pragma unroll
+     for (std::uint32_t i{0}; i < FETCH_VECTORS; ++i) {
+-        reinterpret_cast<uint4*>(&tile_coeffs[0][0])[i * QUANT_THREADS + tid] = fetched.coeffs[i];
++        reinterpret_cast<float4*>(&tile_coeffs[0][0])[i * QUANT_THREADS + tid] = fetched.coeffs[i];
+     }
+     __syncthreads();
+ 
+@@ -486,9 +485,9 @@
+         for (std::uint32_t p{row * TILE_SIDE}; p < (row + 1) * TILE_SIDE; ++p) {
+             if (!((tile_llf_mask[p] >> slot) & 1)) {
+                 const std::uint32_t at{p * BLOCK_SLOTS + slot};
+-                const float xr{__half2float(tile_coeffs[0][at])};
+-                const float yr{__half2float(tile_coeffs[1][at])};
+-                const float br{__half2float(tile_coeffs[2][at])};
++                const float xr{tile_coeffs[0][at]};
++                const float yr{tile_coeffs[1][at]};
++                const float br{tile_coeffs[2][at]};
+                 sxy += xr * yr;
+                 syy += yr * yr;
+                 sby += (br - CFL_BASE_B * yr) * yr;
+@@ -515,14 +514,14 @@
+         const std::uint32_t c{y_or_b ? (lane < 16 ? 1u : 2u) : 0u};
+         const bool in_frame{p % TILE_SIDE < cols && p / TILE_SIDE < rows};
+         const TilePosition dc_pos{tile_pos[p]};
+-        float value{__half2float(tile_coeffs[c][p * BLOCK_SLOTS])};
++        float value{tile_coeffs[c][p * BLOCK_SLOTS]};
+         const std::uint32_t m{static_cast<std::uint32_t>(dc_pos.side) / 8};
+         if (in_frame && m > 1) {
+             const std::uint32_t olx{dc_pos.owner % TILE_SIDE};
+             const std::uint32_t oly{dc_pos.owner / TILE_SIDE};
+             const LlfDcTerms& w{
+                 dc_terms[llf_dc_term_entry(m, p % TILE_SIDE - olx, p / TILE_SIDE - oly)]};
+-            const __half* llf{&tile_coeffs[c][dc_pos.owner * BLOCK_SLOTS]};
++            const float* llf{&tile_coeffs[c][dc_pos.owner * BLOCK_SLOTS]};
+             value = m == 2 ? dc_from_tile_llf<2>(llf, w) : dc_from_tile_llf<4>(llf, w);
+         }
+ 
+@@ -562,7 +561,7 @@
+         bool nonzero[2];
+ #pragma unroll
+         for (std::uint32_t j{0}; j < 2; ++j) {
+-            const float yr{__half2float(tile_coeffs[1][p * BLOCK_SLOTS + 2 * lane + j])};
++            const float yr{tile_coeffs[1][p * BLOCK_SLOTS + 2 * lane + j]};
+             const int qy_int{quantize_deadzone(yr * qgsf * inv_wy.slot[j], thresholds.slot[j])};
+             y_round_scaled[k][j] = static_cast<float>(qy_int) * wy.slot[j];
+             qy[j] = static_cast<std::int16_t>(qy_int);
+@@ -618,8 +617,8 @@
+ #pragma unroll
+         for (std::uint32_t j{0}; j < 2; ++j) {
+             const std::uint32_t at{p * BLOCK_SLOTS + 2 * lane + j};
+-            const float xr{__half2float(tile_coeffs[0][at])};
+-            const float br{__half2float(tile_coeffs[2][at])};
++            const float xr{tile_coeffs[0][at]};
++            const float br{tile_coeffs[2][at]};
+             const int qx_int{quantize_deadzone(
+                 (xr * qgsf - ytox * y_round_scaled[k][j]) * inv_wx.slot[j], thresholds.slot[j])};
+             const int qb_int{quantize_deadzone(
+@@ -677,12 +676,11 @@
+ 
+ }  // namespace
+ 
+-bool quantize_residual(const __half* coeffs, const std::int8_t* acs,
+-                       const std::int32_t* quant_field, const QuantCalibration* calibration,
+-                       std::size_t width, std::size_t height, std::int8_t* ytox_map,
+-                       std::int8_t* ytob_map, std::int16_t* ac, std::int32_t* dc,
+-                       std::int32_t* nz_exact, std::int32_t* nz_grid, CoeffOrderStats* order_stats,
+-                       cudaStream_t stream) {
++bool quantize_residual(const float* coeffs, const std::int8_t* acs, const std::int32_t* quant_field,
++                       const QuantCalibration* calibration, std::size_t width, std::size_t height,
++                       std::int8_t* ytox_map, std::int8_t* ytob_map, std::int16_t* ac,
++                       std::int32_t* dc, std::int32_t* nz_exact, std::int32_t* nz_grid,
++                       CoeffOrderStats* order_stats, cudaStream_t stream) {
+     const std::size_t bw{width / 8};
+     const std::size_t bh{height / 8};
+     const LlfDcTerms* dc_terms{llf_dc_terms_device()};
+@@ -692,10 +690,12 @@
+     }
+     const dim3 tiles{static_cast<std::uint32_t>(ceil_div(bw, TILE_SIDE)),
+                      static_cast<std::uint32_t>(ceil_div(bh, TILE_SIDE))};
+-    if (cudaMemsetAsync(order_stats, 0, sizeof(CoeffOrderStats), stream) != cudaSuccess) {
++    if (cudaFuncSetAttribute(&quantize_tile_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
++                             static_cast<int>(TILE_COEFFS_BYTES)) != cudaSuccess ||
++        cudaMemsetAsync(order_stats, 0, sizeof(CoeffOrderStats), stream) != cudaSuccess) {
+         return false;
+     }
+-    quantize_tile_kernel<<<tiles, QUANT_THREADS, 0, stream>>>(
++    quantize_tile_kernel<<<tiles, QUANT_THREADS, TILE_COEFFS_BYTES, stream>>>(
+         coeffs, acs, quant_field, dc_terms, tables, static_cast<std::uint32_t>(bw),
+         static_cast<std::uint32_t>(bh), calibration, ytox_map, ytob_map, ac, dc, nz_exact, nz_grid,
+         order_stats);
+--- a/src/frontend_quantize.h
++++ b/src/frontend_quantize.h
+@@ -7,7 +7,6 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
+-#include <cuda_fp16.h>
+ #include <cuda_runtime_api.h>
+ 
+ #include "coeff_order.h"
+@@ -17,7 +16,7 @@
+ 
+ // Chroma-from-luma estimation + residual + quantize + DC-via-LLF, one pass per
+ // 64x64 color tile: estimates one signed-int8 Y-to-X and Y-to-B factor per tile
+-// and quantizes the FP16 covered-block coefficients into int16 AC
++// and quantizes the FP32 covered-block coefficients into int16 AC
+ // (covered-block layout) and int32 DC (per 8x8 block, LLF-derived), applying the
+ // tile's chroma-from-luma to the AC and the base correlation to the DC, using
+ // the baked per-size dequant matrices.
+@@ -34,7 +33,7 @@
+ // base*Y_dc_roundtrip). AC coefficients round to the nearest integer outside the
+ // dead zone of `ac_deadzone` and to 0 inside it. The
+ // per-block quantizer strength is quant_field[block] * global_scale. `coeffs`
+-// (three channel-major FP16 covered-block planes, see encode_frontend), `acs`
++// (three channel-major FP32 covered-block planes, see encode_frontend), `acs`
+ // (the per-8x8 transform signal), `quant_field` and `calibration` are device
+ // inputs; `ac`
+ // (three int16 covered-block planes) and `dc` (three int32 planes, one per 8x8
+@@ -50,12 +49,11 @@
+ // computed from.
+ // Deterministic. Enqueues on `stream` without waiting; returns false on a CUDA
+ // error.
+-bool quantize_residual(const __half* coeffs, const std::int8_t* acs,
+-                       const std::int32_t* quant_field, const QuantCalibration* calibration,
+-                       std::size_t width, std::size_t height, std::int8_t* ytox_map,
+-                       std::int8_t* ytob_map, std::int16_t* ac, std::int32_t* dc,
+-                       std::int32_t* nz_exact, std::int32_t* nz_grid, CoeffOrderStats* order_stats,
+-                       cudaStream_t stream);
++bool quantize_residual(const float* coeffs, const std::int8_t* acs, const std::int32_t* quant_field,
++                       const QuantCalibration* calibration, std::size_t width, std::size_t height,
++                       std::int8_t* ytox_map, std::int8_t* ytob_map, std::int16_t* ac,
++                       std::int32_t* dc, std::int32_t* nz_exact, std::int32_t* nz_grid,
++                       CoeffOrderStats* order_stats, cudaStream_t stream);
+ 
+ }  // namespace cujpegxl
+ 

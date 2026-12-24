@@ -14,6 +14,8 @@ The encoders, the benchmark programs and the quality metrics are those of cujpeg
 | `evaluation/score_stages.py` | Scores the files that any of the machines saved |
 | `evaluation/compare_machines.py` | Compares the files that the same encoders write on two machines |
 | `patches/cujpegxl_module.patch` | Makes cujpegxl's tools usable from another Bazel module; it changes no source file |
+| `patches/ablation` | The modifications of cujpegxl for the ablation |
+| `tools/build_for_orin.sh` | Builds cujpegxl and its ablation variants for the Jetson |
 | `tools/workspace_status.sh` | The build stamp |
 
 ## Machines
@@ -88,27 +90,47 @@ This converts the datasets with cujpegxl's `corpus_prep` to the raw frames that 
 
 ## Runs on the Jetson
 
-The Jetson needs neither Bazel nor Python, only what JetPack installs. On another machine, build the two benchmark programs and list the runs:
+The Jetson needs neither Bazel nor Python, only what JetPack installs. On another machine, build the two benchmark programs, of cujpegxl and of its [ablation variants](#ablation-variants), and list the runs:
 
 ```sh
-bazelisk build --config=jetson_jp62 --config=stamp -c opt \
-    @cujpegxl//tools/benchmark:encode_bench @cujpegxl//tools/benchmark:rgb_bench
+tools/build_for_orin.sh $BUILDS production A2 A3 A4 A5 A6 A6b A7 A9 A14a A14b
 python3 evaluation/write_orin_manifest.py --inputs $INPUTS --out-dir $MANIFEST
 ```
 
 This groups the runs into stages, which `--help` lists, and gives each run its command line. The timed runs of `round_1` to `round_5` are in a shuffled order that is always the same. Of the inputs, only the `manifest.json` files are needed here.
 
-Copy to the Jetson: the manifest; the inputs `clic`, `jpeg_ai`, `uvg_f_2160p` and `uvg_f_1080p`; `evaluation/run_orin_stages.sh` and `evaluation/orin_conditions.sh`, into one directory; and the two programs, into `$BUILDS/production`. An ablation variant has its own build of the programs in `$BUILDS/<variant>`, made with `CUJPEGXL_VARIANT=<variant>` in the environment (see [Build stamp](#build-stamp)). Then run the stages there, detached from the terminal:
+Copy to the Jetson: the manifest; the inputs `clic`, `jpeg_ai`, `uvg_f_2160p` and `uvg_f_1080p`; `evaluation/run_orin_stages.sh` and `evaluation/orin_conditions.sh`, into one directory; and `$BUILDS`. Then run the stages there, detached from the terminal:
 
 ```sh
 setsid ./run_orin_stages.sh $MANIFEST $BUILDS $INPUTS $RESULTS round_1 < /dev/null >> round_1.log 2>&1 &
 ```
 
-Every complete run has a directory `$RESULTS/<stage>/<run>` with its run document and, depending on the stage, its bitstreams, or the measurement conditions and the log of `tegrastats`. After an interruption, start the same command again: it continues with the first run that is not complete. The log then shows which run was cut. The results of one directory all come from the same manifest and the same programs, and every program must have the stamp of the build that its directory names; otherwise the program stops with an error. When the disk is nearly full, it stops with status 3; copy the bitstreams elsewhere, delete them but not their directories, and start it again.
+Every complete run has a directory `$RESULTS/<stage>/<run>` with its run document, the output of the program and, depending on the stage, its bitstreams, or the measurement conditions and the log of `tegrastats`. After an interruption, start the same command again: it continues with the first run that is not complete. The log then shows which run was cut. The results of one directory all come from the same manifest and the same programs, and every program must have the stamp of the build that its directory names; otherwise the program stops with an error. When the disk is nearly full, it stops with status 3; copy the bitstreams elsewhere, delete them but not their directories, and start it again.
 
 Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a machine that does nothing else. Before and after every timed run, the program checks the power mode, the CPU and GPU clocks, the counters of clock changes and of over-current events, and that the CPU and the GPU are idle. It stops with an error if they are not as `evaluation/run_configuration.py` says, and keeps the run in question in `$RESULTS/rejected`. It never changes a setting. It does not notice another program that starts and ends during a run; the logs of `tegrastats` show the load of every core and of the GPU.
 
 Copying files or logging in during a timed run disturbs it. To copy the results of each round as soon as it ends, start the rounds one by one. `flock $RESULTS/.lock true` waits for the end without using the CPU.
+
+## Ablation variants
+
+cujpegxl simplifies several computations of libjxl to run fast on a GPU. To measure what each simplification costs in compression, every patch in `patches/ablation` replaces one of them in the pinned commit by its exact counterpart, and changes nothing else. Later stages see the changed values, but none is tuned to them. The replacements are not optimized, so the speed of a variant says nothing about the speed that such an encoder could have.
+
+| Variant | Simplification in cujpegxl | Replacement |
+|---|---|---|
+| `A2` | The transform size is chosen by a simplified cost of the luma channel | libjxl's cost of all three channels, for the same candidates: DCT8, DCT16 and DCT32 at multiples of their size |
+| `A3` | The erosion of the masking field stops at the borders of 32x32 tiles | Erosion over the whole plane |
+| `A4` | Adaptive quantization in half precision, with approximate divisions and roots | Single precision, with exact divisions and roots |
+| `A5` | Conversion to XYB with the GPU's approximate logarithm and exponential | The `log2f`, `exp2f` and `cbrtf` of the CUDA math library |
+| `A6` | DCTs on the tensor cores, and coefficients in half precision | DCTs and coefficients in single precision |
+| `A6b` | The X and B planes and their sharpening filter in half precision | Single precision |
+| `A7` | The median of the quantization field and its median absolute deviation come from a histogram | Exact values, from sorting |
+| `A9` | The chroma-from-luma factors are a least-squares fit | libjxl's iterative fit to a cost that accounts for the quantization |
+| `A14a` | The entropy-coding contexts are clustered by a k-means iteration into at most 32 clusters | libjxl's clustering at its default effort, into at most 128 clusters |
+| `A14b` | That iteration stops after 4 steps | It stops when no context changes its cluster, after at most 256 steps. An encode that gets there prints a message, which `run_orin_stages.sh` keeps in the run's `program.log` |
+
+The variants replace what runs on the Jetson. On a GTX 1080 Ti, cujpegxl already uses single precision, so `A4` and `A6b` change nothing there, and `A6` needs more shared memory than the GPU has.
+
+`tools/build_for_orin.sh BUILDS BUILD...` builds the given variants, or the unmodified encoder as `production`. Each build starts from a new clone of the pinned commit in `~/.cache/cujpegxl_eval`, which is deleted afterwards, and applies the module patch and the patch of the variant. The programs reach `BUILDS/BUILD` only if Bazel built them from that clone and if their [stamp](#build-stamp) names the commit and the variant. The patches change only the encoder: cujpegxl's own tests and its other tools do not build with all of them.
 
 ## Runs on the GTX 1080 Ti and the RTX 5060
 
@@ -173,11 +195,11 @@ With `--config=stamp`, which also implies `-c opt`, every run document records i
 | `STABLE_CUJPEGXL_EVAL_COMMIT` | The commit of this repository, ending in `-dirty` if the files differ from it, or `none` before the first commit |
 | `STABLE_CUJPEGXL_EVAL_TREE` | The git tree of this repository's files as they were built |
 
-The stamp names the pinned commit even if `--override_module` replaces it, so an override must be a checkout of that commit, with `CUJPEGXL_VARIANT` set if it is modified.
+The stamp names the pinned commit even if `--override_module` replaces it, so an override must be a checkout of that commit, with `CUJPEGXL_VARIANT` set if it is modified. `tools/build_for_orin.sh` takes care of both.
 
 ## Changing the pinned commit
 
-Set `CUJPEGXL_COMMIT` in `MODULE.bazel`. Bazel ignores the toolchain setup of a dependency, so `MODULE.bazel` and `.bazelrc` repeat cujpegxl's: carry over any change to it between the two commits, and to the dependencies in `patches/cujpegxl_module.patch`.
+Set `CUJPEGXL_COMMIT` in `MODULE.bazel`. Bazel ignores the toolchain setup of a dependency, so `MODULE.bazel` and `.bazelrc` repeat cujpegxl's: carry over any change to it between the two commits, and to the dependencies in `patches/cujpegxl_module.patch`. The patches in `patches/ablation` must still apply to the new commit and replace all of what they are meant to.
 
 ## Tests
 

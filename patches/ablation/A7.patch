@@ -1,0 +1,307 @@
+--- a/src/frame_encoder.cu
++++ b/src/frame_encoder.cu
+@@ -197,7 +197,7 @@
+     std::int8_t* ytox_map{nullptr};
+     std::int8_t* ytob_map{nullptr};
+     float* adaptive_field{nullptr};
+-    std::uint32_t* field_histogram{nullptr};
++    float* field_calibration_scratch{nullptr};
+     std::int32_t* quant_field{nullptr};
+     QuantCalibration* calibration{nullptr};
+     std::int16_t* ac{nullptr};
+@@ -254,7 +254,7 @@
+         .ytox_map = carver.take<std::int8_t>(color_tiles),
+         .ytob_map = carver.take<std::int8_t>(color_tiles),
+         .adaptive_field = carver.take<float>(blocks),
+-        .field_histogram = carver.take<std::uint32_t>(ADAPTIVE_FIELD_BINS),
++        .field_calibration_scratch = carver.take<float>(field_calibration_scratch_floats(blocks)),
+         .quant_field = carver.take<std::int32_t>(blocks),
+         .calibration = carver.take<QuantCalibration>(1),
+         .ac = carver.take<std::int16_t>(3 * blocks * COEFFS_PER_BLOCK),
+@@ -570,8 +570,8 @@
+     slot.input.emplace(*readable, slot.stream);
+     if (!slot.input->valid() ||
+         !encode_frontend(slot.input->source(), slot.width, slot.height, distance, d.coeffs, d.acs,
+-                         d.adaptive_field, d.field_histogram, d.quant_field, d.calibration,
+-                         slot.stream) ||
++                         d.adaptive_field, d.field_calibration_scratch, d.quant_field,
++                         d.calibration, slot.stream) ||
+         (input_consumed != nullptr &&
+          cudaEventRecord(input_consumed, slot.stream) != cudaSuccess) ||
+         !quantize_residual(d.coeffs, d.acs, d.quant_field, d.calibration, width, height, d.ytox_map,
+--- a/src/frontend_fused.cu
++++ b/src/frontend_fused.cu
+@@ -10,6 +10,7 @@
+ 
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
++#include <cub/device/device_radix_sort.cuh>
+ 
+ #include "adaptive_quant_impl.cuh"
+ #include "dct_impl.cuh"
+@@ -21,7 +22,6 @@
+ #include "quant_calibration.h"
+ #include "transform_select_impl.cuh"
+ #include "vardct_layout.h"
+-#include "warp_scan.cuh"
+ 
+ namespace cujpegxl {
+ namespace {
+@@ -1111,106 +1111,60 @@
+     }
+ }
+ 
+-// The adaptive field histogram bins a value by its float exponent and top
+-// mantissa bits, 2^(23 - FIELD_BIN_SHIFT) bins per octave from FIELD_MIN up to
+-// FIELD_MAX; values outside the range fall into the end bins.
+-constexpr std::uint32_t FIELD_BIN_SHIFT{16};
+-constexpr float FIELD_MIN{1.0f / 65536.0f};
+-constexpr float FIELD_MAX{65536.0f};
+-constexpr std::uint32_t FIELD_BIN_FIRST{(127u - 16u) << (23u - FIELD_BIN_SHIFT)};
+-static_assert(ADAPTIVE_FIELD_BINS == 32u << (23u - FIELD_BIN_SHIFT));
+-
+-__device__ inline std::uint32_t field_bin(float qf) {
+-    const std::int32_t bin{static_cast<std::int32_t>(__float_as_uint(qf) >> FIELD_BIN_SHIFT) -
+-                           static_cast<std::int32_t>(FIELD_BIN_FIRST)};
+-    return bin < 0 ? 0u : min(static_cast<std::uint32_t>(bin), ADAPTIVE_FIELD_BINS - 1);
+-}
+-
+-// The number of field values below `v` in the histogram's cumulative counts
+-// `below` (below[b] values in the bins before b), linear within a bin in the
+-// float representation.
+-__device__ inline float field_values_below(const std::uint32_t* below, float v) {
+-    if (!(v > FIELD_MIN)) {
+-        return 0.0f;
+-    }
+-    const std::uint32_t bits{__float_as_uint(v)};
+-    const std::uint32_t bin{(bits >> FIELD_BIN_SHIFT) - FIELD_BIN_FIRST};
+-    if (bin >= ADAPTIVE_FIELD_BINS) {
+-        return static_cast<float>(below[ADAPTIVE_FIELD_BINS]);
+-    }
+-    constexpr std::uint32_t FRACTION_MASK{(1u << FIELD_BIN_SHIFT) - 1};
+-    const float fraction{static_cast<float>(bits & FRACTION_MASK) *
+-                         (1.0f / static_cast<float>(1u << FIELD_BIN_SHIFT))};
+-    return static_cast<float>(below[bin]) +
+-           static_cast<float>(below[bin + 1] - below[bin]) * fraction;
+-}
+-
+-constexpr std::uint32_t CALIBRATE_THREADS{1024};
+-static_assert(ADAPTIVE_FIELD_BINS == 4 * CALIBRATE_THREADS);
+-
+-// The smallest positive float in (lo, hi], given by their representations, at
+-// which the monotone `reaches` holds, to one representation step; `reaches`
+-// must hold at hi. Called by the whole block with block-uniform arguments.
+-template <typename Reaches>
+-__device__ float first_reaching(std::uint32_t lo, std::uint32_t hi, Reaches reaches) {
+-    while (hi - lo > 1) {
+-        const std::uint32_t step{(hi - lo + CALIBRATE_THREADS - 1) / CALIBRATE_THREADS};
+-        const std::uint32_t x{min(hi, lo + (threadIdx.x + 1) * step)};
+-        const std::uint32_t failing{
+-            static_cast<std::uint32_t>(__syncthreads_count(!reaches(__uint_as_float(x))))};
+-        lo += failing * step;
+-        hi = min(hi, lo + step);
+-    }
+-    return __uint_as_float(hi);
+-}
+-
+-// The median and median absolute deviation of the adaptive field, estimated from
+-// its histogram, and the calibration they give. libjxl takes the order
+-// statistics of rank count / 2 exactly; the estimates are within a bin of them.
+-__global__ void __launch_bounds__(CALIBRATE_THREADS)
+-    calibrate_field_kernel(const std::uint32_t* __restrict__ field_histogram, float quant_dc_float,
+-                           QuantCalibration* __restrict__ calibration) {
+-    __shared__ std::uint32_t below[ADAPTIVE_FIELD_BINS + 1];
+-    __shared__ std::uint32_t warp_sums[CALIBRATE_THREADS / 32];
+-    const std::uint32_t tid{threadIdx.x};
+-    const std::uint32_t lane{tid % 32};
+-    const std::uint32_t warp{tid / 32};
+-
+-    const uint4 counts{reinterpret_cast<const uint4*>(field_histogram)[tid]};
+-    const std::uint32_t sum{counts.x + counts.y + counts.z + counts.w};
+-    const std::uint32_t inclusive{warp_inclusive_sum(sum, lane)};
+-    if (lane == 31) {
+-        warp_sums[warp] = inclusive;
+-    }
+-    __syncthreads();
+-    if (warp == 0) {
+-        warp_sums[lane] = warp_inclusive_sum(warp_sums[lane], lane);
+-    }
+-    __syncthreads();
+-    const std::uint32_t first{(warp == 0 ? 0u : warp_sums[warp - 1]) + inclusive - sum};
+-    below[4 * tid] = first;
+-    below[4 * tid + 1] = first + counts.x;
+-    below[4 * tid + 2] = first + counts.x + counts.y;
+-    below[4 * tid + 3] = first + counts.x + counts.y + counts.z;
+-    if (tid == CALIBRATE_THREADS - 1) {
+-        below[ADAPTIVE_FIELD_BINS] = first + sum;
+-    }
+-    __syncthreads();
++constexpr std::uint32_t FIELD_THREADS{256};
+ 
+-    const float rank{static_cast<float>(below[ADAPTIVE_FIELD_BINS] / 2) + 0.5f};
+-    const float median{first_reaching(0u, __float_as_uint(FIELD_MAX), [&](float v) {
+-        return field_values_below(below, v) >= rank;
+-    })};
+-    const float deviation{first_reaching(0u, __float_as_uint(2.0f * FIELD_MAX), [&](float t) {
+-        return field_values_below(below, median + t) - field_values_below(below, median - t) >=
+-               rank;
+-    })};
+-    if (tid == 0) {
+-        *calibration = calibrate_quant(quant_dc_float, median, deviation);
++__global__ void __launch_bounds__(FIELD_THREADS)
++    field_deviations_kernel(const float* __restrict__ adaptive_field, std::uint32_t blocks,
++                            const float* __restrict__ median, float* __restrict__ deviations) {
++    const std::uint32_t i{blockIdx.x * FIELD_THREADS + threadIdx.x};
++    if (i < blocks) {
++        deviations[i] = fabsf(adaptive_field[i] - *median);
+     }
+ }
+ 
+-constexpr std::uint32_t FIELD_THREADS{256};
++__global__ void calibrate_field_kernel(const float* __restrict__ median,
++                                       const float* __restrict__ deviation, float quant_dc_float,
++                                       QuantCalibration* __restrict__ calibration) {
++    *calibration = calibrate_quant(quant_dc_float, *median, *deviation);
++}
++
++std::uint32_t field_launch_blocks(std::uint32_t blocks) {
++    return (blocks + FIELD_THREADS - 1) / FIELD_THREADS;
++}
++
++// The size of the sort's temporary storage; with `storage` also sorts `values`
++// into `sorted`.
++bool sort_field(void* storage, std::size_t& storage_bytes, const float* values, float* sorted,
++                std::uint32_t blocks, cudaStream_t stream) {
++    return cub::DeviceRadixSort::SortKeys(storage, storage_bytes, values, sorted, blocks, 0, 32,
++                                          stream) == cudaSuccess;
++}
++
++// The calibration that the median and the median absolute deviation of the
++// adaptive field give, both the order statistic of rank blocks / 2 like in
++// libjxl's Quantizer::SetQuantField. `scratch` holds the sorted field, the
++// deviations, the sorted deviations and the sort's temporary storage.
++bool calibrate_field(const float* adaptive_field, std::uint32_t blocks, float quant_dc_float,
++                     float* scratch, QuantCalibration* calibration, cudaStream_t stream) {
++    float* const sorted_field{scratch};
++    float* const deviations{sorted_field + blocks};
++    float* const sorted_deviations{deviations + blocks};
++    void* const storage{sorted_deviations + blocks};
++    std::size_t storage_bytes{0};
++    if (!sort_field(nullptr, storage_bytes, adaptive_field, sorted_field, blocks, stream) ||
++        !sort_field(storage, storage_bytes, adaptive_field, sorted_field, blocks, stream)) {
++        return false;
++    }
++    const float* const median{sorted_field + blocks / 2};
++    field_deviations_kernel<<<field_launch_blocks(blocks), FIELD_THREADS, 0, stream>>>(
++        adaptive_field, blocks, median, deviations);
++    if (!sort_field(storage, storage_bytes, deviations, sorted_deviations, blocks, stream)) {
++        return false;
++    }
++    calibrate_field_kernel<<<1, 1, 0, stream>>>(median, sorted_deviations + blocks / 2,
++                                                quant_dc_float, calibration);
++    return true;
++}
+ 
+ __global__ void __launch_bounds__(FIELD_THREADS)
+     quantize_field_kernel(const float* __restrict__ adaptive_field, std::uint32_t blocks,
+@@ -1228,8 +1182,7 @@
+     frontend_fused_kernel(Source source, std::size_t bw, std::size_t bh, float km0, float km1,
+                           float km2, float km3, float mul_pb, float add_pb, float qgsf,
+                           float lambda, __half* __restrict__ coeffs, std::int8_t* __restrict__ acs,
+-                          float* __restrict__ adaptive_field,
+-                          std::uint32_t* __restrict__ field_histogram) {
++                          float* __restrict__ adaptive_field) {
+     extern __shared__ __align__(16) unsigned char workspace_bytes[];
+     float* workspace{reinterpret_cast<float*>(workspace_bytes)};
+     float* sharp_y{workspace};
+@@ -1389,7 +1342,6 @@
+                 const float qval{expf(ov) * mul_pb + add_pb};
+                 adaptive_field[(tby0 + static_cast<std::size_t>(lby)) * bw + tbx0 +
+                                static_cast<std::size_t>(lbx)] = qval;
+-                atomicAdd(&field_histogram[field_bin(qval)], 1u);
+             }
+         }
+     }
+@@ -1436,9 +1388,16 @@
+ 
+ }  // namespace
+ 
++std::size_t field_calibration_scratch_floats(std::size_t blocks) {
++    std::size_t storage_bytes{0};
++    sort_field(nullptr, storage_bytes, nullptr, nullptr, static_cast<std::uint32_t>(blocks),
++               nullptr);
++    return 3 * blocks + (storage_bytes + sizeof(float) - 1) / sizeof(float);
++}
++
+ bool encode_frontend(const FrontendSource& source, std::size_t width, std::size_t height,
+                      float distance, __half* coeffs, std::int8_t* acs, float* adaptive_field,
+-                     std::uint32_t* field_histogram, std::int32_t* quant_field,
++                     float* field_calibration_scratch, std::int32_t* quant_field,
+                      QuantCalibration* calibration, cudaStream_t stream) {
+     const std::size_t bw{padded_to_blocks(width) / 8};
+     const std::size_t bh{padded_to_blocks(height) / 8};
+@@ -1478,10 +1437,6 @@
+     km2 *= norm;
+     km3 *= norm;
+ 
+-    if (cudaMemsetAsync(field_histogram, 0, ADAPTIVE_FIELD_BINS * sizeof(std::uint32_t), stream) !=
+-        cudaSuccess) {
+-        return false;
+-    }
+     const dim3 block{FRONTEND_THREADS};
+     const dim3 grid{static_cast<unsigned int>((bw + TB - 1) / TB),
+                     static_cast<unsigned int>((bh + TB - 1) / TB)};
+@@ -1489,13 +1444,15 @@
+         [&](const auto& image) {
+             frontend_fused_kernel<<<grid, block, WORKSPACE_BYTES, stream>>>(
+                 image, bw, bh, km0, km1, km2, km3, mul_pb, add_pb, qgsf, lambda, coeffs, acs,
+-                adaptive_field, field_histogram);
++                adaptive_field);
+         },
+         source);
+-    calibrate_field_kernel<<<1, CALIBRATE_THREADS, 0, stream>>>(field_histogram, quant_dc_float,
+-                                                                calibration);
+-    quantize_field_kernel<<<(blocks + FIELD_THREADS - 1) / FIELD_THREADS, FIELD_THREADS, 0,
+-                            stream>>>(adaptive_field, blocks, calibration, quant_field);
++    if (!calibrate_field(adaptive_field, blocks, quant_dc_float, field_calibration_scratch,
++                         calibration, stream)) {
++        return false;
++    }
++    quantize_field_kernel<<<field_launch_blocks(blocks), FIELD_THREADS, 0, stream>>>(
++        adaptive_field, blocks, calibration, quant_field);
+     return cudaGetLastError() == cudaSuccess;
+ }
+ 
+--- a/src/frontend_fused.h
++++ b/src/frontend_fused.h
+@@ -15,8 +15,9 @@
+ 
+ namespace cujpegxl {
+ 
+-// Bins of the adaptive quant field histogram encode_frontend builds.
+-inline constexpr std::uint32_t ADAPTIVE_FIELD_BINS = 4096;
++// The scratch encode_frontend needs to calibrate the quantizer for a frame of
++// `blocks` 8x8 blocks.
++std::size_t field_calibration_scratch_floats(std::size_t blocks);
+ 
+ // Fused front end: collapses XYB -> adaptive quant -> gaborish ->
+ // transform selection -> forward DCT into one tile-resident kernel. Each CUDA
+@@ -29,15 +30,15 @@
+ // covered-block planes, `acs` receives the transform decisions,
+ // `adaptive_field` the per-block float quant field and `quant_field` its
+ // integers under `calibration`, whose global scale is libjxl's for the
+-// adaptive field's median and median absolute deviation, estimated from a
+-// histogram in `field_histogram` (ADAPTIVE_FIELD_BINS entries of scratch).
++// adaptive field's median and median absolute deviation, taken from the sorted
++// values in `field_calibration_scratch` (field_calibration_scratch_floats).
+ // The outputs cover the frame padded to whole blocks (see padded_to_blocks).
+ // All pointers are device addresses.
+ // Deterministic. Enqueues on `stream` without waiting; returns false on a
+ // launch error.
+ bool encode_frontend(const FrontendSource& source, std::size_t width, std::size_t height,
+                      float distance, __half* coeffs, std::int8_t* acs, float* adaptive_field,
+-                     std::uint32_t* field_histogram, std::int32_t* quant_field,
++                     float* field_calibration_scratch, std::int32_t* quant_field,
+                      QuantCalibration* calibration, cudaStream_t stream);
+ 
+ }  // namespace cujpegxl

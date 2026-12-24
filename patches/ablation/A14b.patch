@@ -1,0 +1,191 @@
+--- a/src/ac_clustering.h
++++ b/src/ac_clustering.h
+@@ -12,15 +12,15 @@
+ #include "ac_context.h"
+ 
+ // Data-driven clustering of the AC contexts into the histograms the AC groups
+-// are coded with: starting from the fixed map ac_initial_cluster,
+-// AC_CLUSTER_LLOYD_ITERATIONS parallel Lloyd iterations move every context to
+-// the cluster that codes it in the fewest bits, by cross-entropy with smoothed
+-// probabilities. Before iteration AC_CLUSTER_REFILL_ITERATION, the empty
+-// clusters are refilled, since the Lloyd iterations cannot fill them: each
+-// non-empty cluster nominates its context with the largest ac_refill_excess, and
+-// the nominees with the largest excess move alone to the empty clusters. Costs
+-// are in integer fixed point, so the device and the host reference cluster
+-// identically.
++// are coded with: starting from the fixed map ac_initial_cluster, parallel Lloyd
++// iterations move every context to the cluster that codes it in the fewest bits,
++// by cross-entropy with smoothed probabilities, until no context changes its
++// cluster, at most AC_CLUSTER_MAX_LLOYD_ITERATIONS. Before iteration
++// AC_CLUSTER_REFILL_ITERATION, the empty clusters are refilled, since the Lloyd
++// iterations cannot fill them: each non-empty cluster nominates its context with
++// the largest ac_refill_excess, and the nominees with the largest excess move
++// alone to the empty clusters. Costs are in integer fixed point, so the device
++// and the host reference cluster identically.
+ 
+ namespace cujpegxl {
+ 
+@@ -28,10 +28,10 @@
+ // int16 (at most 65535, token 63), a non-zero-count token at most 1008.
+ inline constexpr std::size_t AC_CONTEXT_ALPHABET = 64;
+ inline constexpr std::size_t AC_MAX_CLUSTERS = 32;
+-inline constexpr int AC_CLUSTER_LLOYD_ITERATIONS = 4;
++inline constexpr int AC_CLUSTER_MAX_LLOYD_ITERATIONS = 256;
+ inline constexpr int AC_CLUSTER_REFILL_ITERATION = 2;
+ static_assert(AC_CLUSTER_REFILL_ITERATION > 0 &&
+-              AC_CLUSTER_REFILL_ITERATION < AC_CLUSTER_LLOYD_ITERATIONS);
++              AC_CLUSTER_REFILL_ITERATION < AC_CLUSTER_MAX_LLOYD_ITERATIONS);
+ 
+ // Costs are bits in AC_COST_FRAC_BITS fixed point.
+ inline constexpr int AC_COST_FRAC_BITS = 20;
+@@ -190,6 +190,8 @@
+     std::uint32_t histograms[AC_MAX_CLUSTERS * AC_CONTEXT_ALPHABET];
+     std::uint32_t num_clusters;
+     std::uint8_t context_map[AC_NUM_CONTEXTS];
++    // Whether the last Lloyd iteration changed no context's cluster.
++    bool converged;
+ };
+ 
+ }  // namespace cujpegxl
+--- a/src/entropy.cu
++++ b/src/entropy.cu
+@@ -1592,7 +1592,7 @@
+ static_assert(LIST_SPAN <= 16 && NUM_CONTEXTS < (1u << 16), "a segment packs two 16-bit fields");
+ 
+ struct ClusterScratch {
+-    // From `refill_keys` (a cluster's ac_refill_key nominee) to `claims`, zeroed
++    // From `refill_keys` (a cluster's ac_refill_key nominee) to `changes`, zeroed
+     // together before the launch.
+     std::uint64_t* refill_keys;
+     // The cluster histograms of the initial map and after each Lloyd assignment.
+@@ -1601,6 +1601,8 @@
+     std::uint32_t* alphabet;
+     // The contexts claimed so far by each Lloyd assignment.
+     std::uint32_t* claims;
++    // The contexts whose cluster each Lloyd assignment changed.
++    std::uint32_t* changes;
+     std::uint32_t* totals;
+     std::uint32_t* first_context;
+     std::uint32_t* num_active;
+@@ -1614,8 +1616,8 @@
+ 
+ constexpr std::size_t CLUSTER_ZEROED_BYTES{
+     AC_MAX_CLUSTERS * sizeof(std::uint64_t) +
+-    ((AC_CLUSTER_LLOYD_ITERATIONS + 1) * CLUSTER_HISTOGRAM_WORDS + 2 +
+-     AC_CLUSTER_LLOYD_ITERATIONS) *
++    ((AC_CLUSTER_MAX_LLOYD_ITERATIONS + 1) * CLUSTER_HISTOGRAM_WORDS + 2 +
++     2 * AC_CLUSTER_MAX_LLOYD_ITERATIONS) *
+         sizeof(std::uint32_t)};
+ 
+ // Layout sized by ac_cluster_scratch_bytes; the 64-bit array comes first so every
+@@ -1624,10 +1626,11 @@
+     ClusterScratch s{};
+     s.refill_keys = reinterpret_cast<std::uint64_t*>(scratch);
+     s.cluster_hist = reinterpret_cast<std::uint32_t*>(s.refill_keys + AC_MAX_CLUSTERS);
+-    s.arrivals = s.cluster_hist + (AC_CLUSTER_LLOYD_ITERATIONS + 1) * CLUSTER_HISTOGRAM_WORDS;
++    s.arrivals = s.cluster_hist + (AC_CLUSTER_MAX_LLOYD_ITERATIONS + 1) * CLUSTER_HISTOGRAM_WORDS;
+     s.alphabet = s.arrivals + 1;
+     s.claims = s.alphabet + 1;
+-    s.totals = s.claims + AC_CLUSTER_LLOYD_ITERATIONS;
++    s.changes = s.claims + AC_CLUSTER_MAX_LLOYD_ITERATIONS;
++    s.totals = s.changes + AC_CLUSTER_MAX_LLOYD_ITERATIONS;
+     s.first_context = s.totals + NUM_CONTEXTS;
+     s.num_active = s.first_context + AC_MAX_CLUSTERS;
+     s.segments = s.num_active + 1;
+@@ -1900,9 +1903,6 @@
+     cluster_log2(sh, alphabet);
+ }
+ 
+-// The finish reads the last Lloyd assignment.
+-static_assert(AC_CLUSTER_LLOYD_ITERATIONS >= 1);
+-
+ __global__ void cluster_contexts_kernel(const std::uint32_t* context_histograms, ClusterScratch s,
+                                         AcClustering* out) {
+     __shared__ ClusterShared sh;
+@@ -1918,8 +1918,12 @@
+     const std::uint32_t alphabet{load_coherent(s.alphabet)};
+ 
+     // Lloyd assignments: every context moves to the non-empty cluster that codes
+-    // it in the fewest bits.
+-    for (int it{0}; it < AC_CLUSTER_LLOYD_ITERATIONS; ++it) {
++    // it in the fewest bits. The one that follows the refill assigns to other
++    // clusters than those of the assignment before it, so that only a later one
++    // can show convergence.
++    bool converged{false};
++    int it{0};
++    for (; it < AC_CLUSTER_MAX_LLOYD_ITERATIONS && !converged; ++it) {
+         const std::uint32_t* const clusters{s.cluster_hist + it * CLUSTER_HISTOGRAM_WORDS};
+         for (std::uint32_t i{threadIdx.x}; i < CLUSTER_HISTOGRAM_WORDS; i += blockDim.x) {
+             sh.counts[i] = load_coherent(&clusters[i]);
+@@ -1929,7 +1933,6 @@
+         if (it == AC_CLUSTER_REFILL_ITERATION) {
+             refill_empty_clusters(context_histograms, s, sh, num_active, alphabet, barriers);
+         }
+-        const bool last{it + 1 == AC_CLUSTER_LLOYD_ITERATIONS};
+         assign_contexts(
+             context_histograms, s, sh, num_active, s.claims + it,
+             s.cluster_hist + (it + 1) * CLUSTER_HISTOGRAM_WORDS,
+@@ -1940,13 +1943,20 @@
+                 return ac_coding_cost(histogram, alphabet, sh.total_log2[j], sh.bin_log2[j]);
+             },
+             [&](std::uint32_t context, std::uint32_t cluster) {
+-                s.assignment[context] = static_cast<std::uint8_t>(cluster);
+-                if (last) {
+-                    atomicMin(&s.first_context[cluster], context);
++                if (load_coherent(&s.assignment[context]) != cluster) {
++                    s.assignment[context] = static_cast<std::uint8_t>(cluster);
++                    atomicAdd(&s.changes[it], 1u);
+                 }
+             });
+         grid_barrier(s.arrivals, barriers);
++        converged = it > AC_CLUSTER_REFILL_ITERATION && load_coherent(&s.changes[it]) == 0;
++    }
++    for (std::uint32_t a{blockIdx.x * blockDim.x + threadIdx.x}; a < num_active;
++         a += gridDim.x * blockDim.x) {
++        const std::uint32_t context{load_coherent(&s.active[a])};
++        atomicMin(&s.first_context[load_coherent(&s.assignment[context])], context);
+     }
++    grid_barrier(s.arrivals, barriers);
+ 
+     // The non-empty clusters numbered by their first context; a context without
+     // tokens takes the cluster of the last context with tokens before it.
+@@ -1978,8 +1988,7 @@
+                 ? 0
+                 : sh.rank[load_coherent(&s.assignment[load_coherent(&s.active[with_tokens - 1])])]);
+     }
+-    const std::uint32_t* const clusters{s.cluster_hist +
+-                                        AC_CLUSTER_LLOYD_ITERATIONS * CLUSTER_HISTOGRAM_WORDS};
++    const std::uint32_t* const clusters{s.cluster_hist + it * CLUSTER_HISTOGRAM_WORDS};
+     for (std::uint32_t i{blockIdx.x * blockDim.x + threadIdx.x}; i < CLUSTER_HISTOGRAM_WORDS;
+          i += gridDim.x * blockDim.x) {
+         const std::size_t r{i / AC_CONTEXT_ALPHABET};
+@@ -1991,6 +2000,7 @@
+     }
+     if (blockIdx.x == 0 && threadIdx.x == 0) {
+         out->num_clusters = max(num_clusters, 1u);
++        out->converged = converged;
+     }
+ }
+ 
+--- a/src/frame_encoder.cu
++++ b/src/frame_encoder.cu
+@@ -11,6 +11,7 @@
+ #include <condition_variable>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ #include <mutex>
+ #include <numeric>
+@@ -763,6 +764,11 @@
+         await_copies(slot, frame);
+         return ENCODE_FAILED;
+     }
++    if (!slot.clustering.data()->converged) {
++        std::fprintf(stderr,
++                     "cujpegxl: the AC context clustering did not converge in %d iterations\n",
++                     AC_CLUSTER_MAX_LLOYD_ITERATIONS);
++    }
+     const QuantCalibration& calibration{*slot.calibration.data()};
+     const std::vector<std::uint8_t> dc_global{bitstream::build_dc_global(
+         bitstream::QuantParams{calibration.global_scale, calibration.quant_dc})};

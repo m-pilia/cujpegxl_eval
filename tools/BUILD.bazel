@@ -4,6 +4,23 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
 py_test(
+    name = "build_for_orin_test",
+    size = "small",
+    srcs = ["build_for_orin_test.py"],
+    args = [
+        "$(rootpath build_for_orin.sh)",
+        "$(rootpath workspace_status.sh)",
+        "$(rootpaths //patches/ablation)",
+    ],
+    data = [
+        "build_for_orin.sh",
+        "workspace_status.sh",
+        "//patches/ablation",
+    ],
+    deps = ["//evaluation:run_configuration"],
+)
+
+py_test(
     name = "workspace_status_test",
     size = "small",
     srcs = ["workspace_status_test.py"],

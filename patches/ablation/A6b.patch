@@ -1,0 +1,75 @@
+--- a/src/frontend_fused.cu
++++ b/src/frontend_fused.cu
+@@ -47,8 +47,7 @@
+ constexpr int HALO_COLUMN_SAMPLES = 2 * HALO * PAD;
+ static_assert(HALO_COLUMN_SAMPLES <= FRONTEND_THREADS);
+ // The raw X and B planes stay resident from the load to the X/B gaborish at
+-// RESIDENT_X_B_OFFSET; the buffers local to each phase lie below them. With
+-// HALF2_FRONTEND they are one plane of half2 (X, B) pairs.
++// RESIDENT_X_B_OFFSET; the buffers local to each phase lie below them.
+ constexpr std::size_t LOAD_AQ_LOCAL_PEAK =
+     TILE_FLOATS + PAD_SAMPLES + 2 * CELLS * CELLS + 6 * TB * TB;
+ // The selection's horizontal-pass rows of each candidate size N start at sharp
+@@ -281,8 +280,8 @@
+ // With fp16_math, the 32x32 Y candidate and the X and B transforms run on the
+ // tensor cores (dct_mma_impl.cuh).
+ constexpr bool DCT_MMA{COMPILED_FP16_MATH};
+-// With fp16_math, parts of the adaptive quantization and the X/B gaborish run
+-// in half2 arithmetic, whose throughput on sm_61 is 1/64 of FP32.
++// With fp16_math, parts of the adaptive quantization run in half2 arithmetic,
++// whose throughput on sm_61 is 1/64 of FP32.
+ constexpr bool HALF2_FRONTEND{COMPILED_FP16_MATH};
+ 
+ // A pixel's adaptive quantization modulation terms, or their sums over pixels.
+@@ -1239,7 +1238,6 @@
+     float* sh_red{sh_eroded + CELLS * CELLS};
+     float* raw_x{workspace + RESIDENT_X_B_OFFSET};
+     float* raw_b{raw_x + PAD_SAMPLES};
+-    __half2* raw_xb{reinterpret_cast<__half2*>(raw_x)};
+ 
+     const std::size_t tbx0{static_cast<std::size_t>(blockIdx.x) * TB};
+     const std::size_t tby0{static_cast<std::size_t>(blockIdx.y) * TB};
+@@ -1262,12 +1260,8 @@
+     const auto load_sample = [&](int i, Coordinate gx, Coordinate gy) {
+         const float3 xyb{source.xyb(gx, gy)};
+         sh_y[i] = xyb.y;
+-        if constexpr (HALF2_FRONTEND) {
+-            raw_xb[i] = __floats2half2_rn(xyb.x, xyb.z);
+-        } else {
+-            raw_x[i] = xyb.x;
+-            raw_b[i] = xyb.z;
+-        }
++        raw_x[i] = xyb.x;
++        raw_b[i] = xyb.z;
+     };
+     if (const int t{tid - (FRONTEND_THREADS - HALO_COLUMN_SAMPLES)}; t >= 0) {
+         const int c{t % (2 * HALO)};
+@@ -1323,8 +1317,7 @@
+             const float below{sh_y[idx + PAD]};
+             const float right{sh_y[idx + 1]};
+             const float base{0.25f * (below + sh_y[idx - PAD] + sh_y[idx - 1] + right)};
+-            const float2 xb{HALF2_FRONTEND ? __half22float2(raw_xb[idx])
+-                                           : float2{raw_x[idx], raw_b[idx]}};
++            const float2 xb{raw_x[idx], raw_b[idx]};
+             const AqTerms terms{
+                 aq_pixel_terms(yv, xb, right, below, has_right, dy < 3 || !lower_half)};
+             row_pairs[dy % 2] = dy < 2 ? terms : add_terms(row_pairs[dy % 2], terms);
+@@ -1405,16 +1398,8 @@
+ 
+     float* sharp_x{workspace};
+     float* sharp_b{workspace + SHARP_B_OFFSET};
+-    if constexpr (HALF2_FRONTEND) {
+-        gaborish_tile(raw_xb, tid, [&](int i, __half2 v) {
+-            const float2 f{__half22float2(v)};
+-            sharp_x[i] = f.x;
+-            sharp_b[i] = f.y;
+-        });
+-    } else {
+-        gaborish_tile(raw_x, tid, [&](int i, float v) { sharp_x[i] = v; });
+-        gaborish_tile(raw_b, tid, [&](int i, float v) { sharp_b[i] = v; });
+-    }
++    gaborish_tile(raw_x, tid, [&](int i, float v) { sharp_x[i] = v; });
++    gaborish_tile(raw_b, tid, [&](int i, float v) { sharp_b[i] = v; });
+     __syncthreads();
+     if constexpr (DCT_MMA) {
+         // The coefficients go to the raw planes, which gaborish has consumed.

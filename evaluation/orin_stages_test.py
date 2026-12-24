@@ -138,7 +138,7 @@ class OrinStagesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         for name in names:
             self.assertEqual({path.name for path in (self.results / "round_1" / name).iterdir()},
-                             {"run.json", "conditions.txt", "tegrastats.log"})
+                             {"run.json", "program.log", "conditions.txt", "tegrastats.log"})
         first = (self.root / "manifest" / "round_1.tsv").read_text().splitlines()[0].split("\t")
         self.assertEqual(self._commands()[0], " ".join(
             [str(self.root / "builds" / first[2] / first[3]), *first[4:],
@@ -151,9 +151,16 @@ class OrinStagesTest(unittest.TestCase):
         for name in names:
             self.assertEqual(
                 {path.name for path in (self.results / "ablation_A6b" / name).iterdir()},
-                {"run.json", "frame.jxl"})
+                {"run.json", "program.log", "frame.jxl"})
         self.assertTrue(all(command.startswith(str(self.root / "builds" / "A6b"))
                             for command in self._commands()))
+
+    def test_keeps_the_messages_of_a_successful_run(self) -> None:
+        [name] = self._keep_runs("ablation_A6b", 1)
+        self._set_state("hook", "echo did not converge >&2")
+        self.assertEqual(self._run("ablation_A6b").returncode, 0)
+        log = self.results / "ablation_A6b" / name / "program.log"
+        self.assertIn("did not converge", log.read_text())
 
     def test_continues_after_an_interruption_at_the_run_that_was_cut(self) -> None:
         names = self._keep_runs("round_1", 3)

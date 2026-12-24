@@ -14,6 +14,7 @@
 #
 # A complete run is a directory RESULTS/STAGE/RUN with
 #   run.json               the run document
+#   program.log            the output of the program
 #   *.jxl                  the bitstreams of a saving run
 #   conditions.txt         the output of orin_conditions.sh before and after a timed run
 #   tegrastats.log         the log of tegrastats next to a timed run
@@ -86,8 +87,6 @@ run_program() {
     stamped_build=$(sed -n 's/.*"STABLE_CUJPEGXL_VARIANT": "\(.*\)".*/\1/p' "$work/run.json")
     [[ ${stamped_build:-production} == "$build" ]] ||
         reject "the program is a build of ${stamped_build:-production}, not of $build"
-    # The run document has the same content.
-    rm "$work/program.log"
 }
 
 time_encodes() {
