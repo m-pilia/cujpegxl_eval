@@ -18,7 +18,8 @@ class ClockRateTest(unittest.TestCase):
 
     def _describe(self, adjusted_seconds: float, raw_seconds: float) -> str | None:
         samples = iter([(5.0, 7.0), (5.0 + adjusted_seconds, 7.0 + raw_seconds)])
-        return timing_conditions.ClockRate(lambda: next(samples)).describe_error()
+        return timing_conditions.describe_clock_rate_error(
+            timing_conditions.ClockRate(lambda: next(samples)).error())
 
     def test_only_the_adjustments_of_a_time_server_are_accepted(self) -> None:
         self.assertIsNone(self._describe(20.01, 20.0))

@@ -1,10 +1,7 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""cujpegxl's programs as Bazel builds them for x86_64.
-
-This module uses the standard library only, so that it also works without Bazel.
-"""
+"""cujpegxl's programs as Bazel builds them for x86_64."""
 
 from __future__ import annotations
 

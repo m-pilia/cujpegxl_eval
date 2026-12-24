@@ -5,8 +5,7 @@
 
 They are fixed before any evaluation run; the rate ladders were calibrated on images
 outside the test sets. Codecs, options and option values are named as by cujpegxl's
-`encode_bench` and `rgb_bench`, machines as the build configurations in .bazelrc. This
-module uses the standard library only, so that it also works without Bazel.
+`encode_bench` and `rgb_bench`, machines as the build configurations in .bazelrc.
 """
 
 from __future__ import annotations
@@ -40,9 +39,8 @@ STILL_IMAGE_COLOUR = ColourDescription(matrix="bt709", range="full", siting="cen
 # UVG carries no colour description; these are the usual values of UHD video.
 VIDEO_COLOUR = ColourDescription(matrix="bt709", range="limited", siting="left")
 
-# A sequence is treated as full range if more than this share of its luma samples lies
-# outside the limited range, 16 to 235, widened by one code on each side: some sequences have
-# their white clipped at 236.
+# A sequence with a larger share of its luma outside this range is treated as full range. One code
+# wider than the limited range on each side, as some sequences have their white clipped at 236.
 LIMITED_LUMA_RANGE = (15, 236)
 MAX_SHARE_OUTSIDE_LIMITED_RANGE = 0.01
 
@@ -140,7 +138,7 @@ THROUGHPUT_PIPELINE_DEPTHS = (2, 3, 4)
 
 
 @dataclasses.dataclass(frozen=True)
-class TimedRun:
+class RunLength:
     """Least durations of an untimed and then a timed phase.
 
     Each phase consists of whole passes over the frames, at least one.
@@ -150,26 +148,24 @@ class TimedRun:
     timed_seconds: float
 
 
-_ONE_PASS_EACH = TimedRun(untimed_seconds=0, timed_seconds=0)
-_LONG_RUN = TimedRun(untimed_seconds=10, timed_seconds=20)
+_ONE_PASS_EACH = RunLength(untimed_seconds=0, timed_seconds=0)
+_LONG_RUN = RunLength(untimed_seconds=10, timed_seconds=20)
 
 
-def timed_run(codec: str, machine: str) -> TimedRun:
-    """The run of a codec that encodes single frames, NVENC in intra mode included."""
+def run_length(codec: str, machine: str) -> RunLength:
+    """For a codec that encodes single frames, NVENC in intra mode included."""
     if codec == "libjxl":
         return _ONE_PASS_EACH
     if codec == "gjxl":
         # The Orin's GPU clock is always at its locked value; elsewhere it has to rise and settle.
         return (_ONE_PASS_EACH if machine == ORIN
-                else TimedRun(untimed_seconds=10, timed_seconds=0))
+                else RunLength(untimed_seconds=10, timed_seconds=0))
     return _LONG_RUN
 
 
-# libjxl and gjxl allocate their working memory anew for every image. By default, the C library
-# returns most of it to the system after every encode, and the page faults of getting it back
-# make up as much as half of the encode time at low efforts. Both are therefore timed with a heap
-# that keeps its memory, and, at fewer distances, with the default one. The environment
-# variables that make the difference:
+# libjxl and gjxl allocate their working memory anew for every image. By default, glibc returns it
+# to the system in between, and the page faults of getting it back take much of the encode time at
+# low efforts. The environment variables of each heap:
 KEPT_HEAP = "kept"
 DEFAULT_HEAP = "default"
 HEAPS = {
@@ -187,24 +183,21 @@ NVENC_INTER_UNTIMED_SECONDS = 10
 NVENC_INTER_UNTIMED_SEQUENCE_FRAMES = 30
 
 
-# Real-time replay on the Orin. For each target, the smallest of the pipeline depths that drops
-# no frame of the video at the first distance, or the largest if all do, is used for the further
-# inputs and distances.
+# Real-time replay on the Orin. The further settings use the smallest pipeline depth that drops no
+# frame at the first distance, or the largest if all do.
 
 @dataclasses.dataclass(frozen=True)
 class RealTimeTarget:
     resolution: str
     fps: int
-    # Runs of the video at the first distance and the chosen depth, with the one that the depth
-    # was chosen from.
+    # At the first distance, with the run that the depth was chosen from.
     runs_at_chosen_depth: int = 1
 
 
 REAL_TIME_TARGETS = (
     RealTimeTarget("2160p", 30),
     RealTimeTarget("1080p", 60),
-    # The latency is close to the frame period, so the number of late frames differs between
-    # equal runs.
+    # Repeated, as a latency close to the frame period makes the number of late frames vary.
     RealTimeTarget("1080p", 120, runs_at_chosen_depth=3),
 )
 REAL_TIME_UNTIMED_SECONDS = 10
@@ -241,10 +234,9 @@ def nvidia_smi_columns(codec: str, machine: str) -> tuple[str, ...]:
 
 @dataclasses.dataclass(frozen=True)
 class ClockLock:
-    """A lock of the GPU clock that is set by hand and whose value cannot be read back.
+    """A lock of the GPU clock that is set by hand.
 
-    It shows only in the clocks that nvidia-smi logs while NVENC runs, which leaves the rest of
-    the GPU almost idle: without the lock, they have other values and mostly keep changing.
+    Its value cannot be read back, but shows in the clocks that nvidia-smi logs while NVENC runs.
     """
 
     set_mhz: int
@@ -252,23 +244,21 @@ class ClockLock:
     logged_mhz: Mapping[str, int]
     # Largest relative difference of any sample that counts.
     max_deviation: float
-    # Only samples in which the video encoder is in use count, without the first ones: the clock
-    # takes about a second to rise, and before it does, nvidia-smi can log impossible values.
+    # The first samples in which the video encoder is in use, while the clock still rises.
     ignored_samples: int
     min_samples: int
     # Encodes that show the lock before a round.
-    check: TimedRun
+    check: RunLength
 
 
-# With the lock, the log shows the step of the clock table below 2700 and a video clock of 2325 to
-# 2340 MHz. Without it, the clock of the GPU mostly keeps changing between 400 and 2400 MHz while
-# NVENC runs, but it has also stayed at 2797 MHz for a whole check.
+# The GPU runs at the step of its clock table below the lock. Without the lock, it can also stay at
+# 2797 MHz, so the deviation must be small.
 CLOCK_LOCKS = {
     RTX_5060: ClockLock(
         set_mhz=2700,
         logged_mhz={"clocks.current.sm": 2692, "clocks.current.video": 2332},
         max_deviation=0.01, ignored_samples=3, min_samples=5,
-        check=TimedRun(untimed_seconds=10, timed_seconds=0)),
+        check=RunLength(untimed_seconds=10, timed_seconds=0)),
 }
 
 
@@ -279,37 +269,22 @@ ORIN_POWER_MODE = "15W"
 ORIN_CPU_CLOCK_KHZ = 1510400
 ORIN_GPU_CLOCK_HZ = 624750000
 
-# The GTX 1080 Ti and the RTX 5060 count as idle before and after a timed run if other programs
-# use at most this share of the CPU time of all cores, and this utilization of the GPU, in
-# percent. Programs that belong to the system always run, and on the GTX 1080 Ti also the
-# desktop, which it displays. The CPU share is below one hardware thread of 16.
+# The GTX 1080 Ti and the RTX 5060 count as idle if other programs use at most this share of the CPU
+# time of all cores, less than one hardware thread of 16, and this percentage of the GPU. The system
+# and the desktop always use some.
 MAX_OTHER_PROGRAMS_CPU_SHARE = 0.05
 MAX_IDLE_GPU_UTILIZATION = 5
 
-# Of the clock that times the encodes, against one that the kernel does not adjust. Following
-# a time server changes the rate by at most 0.05%.
+# Of the clock that times the encodes. Following a time server changes its rate by at most 0.05%.
 MAX_CLOCK_RATE_ERROR = 0.001
 
 
-# Ablation: builds of cujpegxl in which one simplification is replaced by its exact
-# counterpart, and what the counterpart is.
-ABLATION_VARIANTS = {
-    "A2": "libjxl's full cost for the choice of the transform size",
-    "A3": "erosion of the masking field over the whole plane",
-    "A4": "adaptive quantization in single precision with exact functions",
-    "A5": "conversion to XYB with exact functions",
-    "A6": "DCT and coefficients in single precision",
-    "A6b": "X and B planes and their Gaborish filter in single precision",
-    "A7": "median and median absolute deviation from sorted values",
-    "A9": "libjxl's chroma-from-luma fit",
-    "A14a": "libjxl's clustering of entropy-coding contexts, up to 128 clusters",
-    "A14b": "clustering of entropy-coding contexts iterated to convergence",
-}
+# Ablation: the builds of cujpegxl that doc/ablation.md describes.
+ABLATION_VARIANTS = ("A2", "A3", "A4", "A5", "A6", "A6b", "A7", "A9", "A14a", "A14b")
 
 
-# The codecs whose compression on a machine is taken from the RTX 5060's files, as long as
-# they write practically the same files on both: the largest mean absolute differences that
-# count as the same.
+# The codecs whose compression on a machine is taken from the RTX 5060's files, and the largest mean
+# absolute differences between the files of both machines for which that is valid.
 CODECS_WITH_FILES_OF_RTX_5060 = {ORIN: ("libjxl", "gjxl"), GTX_1080_TI: ("libjxl",)}
 MAX_FILE_SIZE_DIFFERENCE = 0.005
 MAX_SSIMULACRA2_DIFFERENCE = 0.1

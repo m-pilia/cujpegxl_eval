@@ -10,6 +10,10 @@ namespace cujpegxl_eval {
 
 using Clock = std::chrono::steady_clock;
 
+inline double microseconds(Clock::duration duration) {
+    return std::chrono::duration<double, std::micro>(duration).count();
+}
+
 // Release times on a fixed grid: each is computed from the start, so that neither
 // rounding nor a frame that is released late moves the ones after it.
 class ReleaseSchedule {

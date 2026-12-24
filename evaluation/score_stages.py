@@ -3,21 +3,18 @@
 
 """Score the bitstreams that stages of any machine saved.
 
-RESULTS is the directory that run_stages.py or, on the Orin, run_orin_stages.sh wrote on that
-machine, or a copy of it with the selected stages. Every stage must be complete, and every run
-document is checked against the settings and the inputs. The scores are the run document of
-quality_benchmark in SCORES/STAGE/scores_1.json. A stage appears there only when it is
-complete, and is then never repeated. The program uses the standard library only, so that it
-also works without Bazel.
+RESULTS is the directory that run_stages.py or run_orin_stages.sh wrote on that machine, or a copy
+of it with the selected stages, which must be complete. The scores are the run document of
+quality_benchmark in SCORES/STAGE/scores_1.json. A stage that is scored is not scored again.
 """
 
 from __future__ import annotations
 
 import argparse
-import datetime
 import pathlib
 import sys
 
+import command_line
 import experiment_stages
 import run_configuration as rc
 import run_results
@@ -40,14 +37,14 @@ def score_stage(name: str, stage: experiment_stages.Stage, machine: str, results
             raise ResultsError(f"{scores.path / name} has not the scores of these results: "
                                f"{error}") from error
         return
-    print(f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {name}, "
-          f"{len(documents)} runs", flush=True)
+    command_line.log(f"{name}, {len(documents)} runs")
     with scores.new(name) as work:
         scoring.score(programs, results / name, stage.runs, documents, inputs, datasets, work,
                       scores.lock_file())
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None,
+         timing: timing_conditions.Settings = timing_conditions.Settings()) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--machine", choices=list(rc.GPU_NAMES), required=True,
@@ -65,17 +62,13 @@ def main(argv: list[str] | None = None) -> int:
                         "missing).")
     parser.add_argument("stages", nargs="+", metavar="STAGE")
     args = parser.parse_args(argv)
-    known = experiment_stages.stages(args.machine, args.inputs)
-    unknown = [name for name in args.stages if name not in known]
-    if unknown:
-        parser.error(f"{args.machine} has no stages {', '.join(unknown)}")
     try:
+        stages = command_line.select_stages(parser, args.machine, args.inputs, args.stages)
         programs = Programs(args.tools)
-        stages = {name: known[name]() for name in args.stages}
         unscored = [name for name, stage in stages.items() if stage.kind is not Kind.SAVING]
         if unscored:
             parser.error(f"{', '.join(unscored)}: no saved files")
-        timing_conditions.require_no_timed_runs()
+        timing_conditions.require_no_timed_runs(timing.lock_name)
         with run_results.ResultsDirectory(args.scores) as scores:
             scores.require_same("program", programs.checksum("quality_benchmark"))
             for name, stage in stages.items():

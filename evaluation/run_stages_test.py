@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import functools
 import io
 import itertools
 import json
@@ -36,13 +35,31 @@ from run_results import ResultsError, RunDisturbed, RunRejected
 
 class StagesTest(unittest.TestCase):
 
+    # Few rate settings, as every encode starts a program.
+    LADDER_DISTANCES = rc.TIMED_DISTANCES
+
     def setUp(self) -> None:
+        self._start_afresh()
+
+    def _start_afresh(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = pathlib.Path(temporary.name).resolve()
         self.inputs = self.root / "inputs"
         self.tools = self.root / "tools"
         self.results = self.root / "results"
+        proc_stat = self.root / "stat"
+        proc_stat.write_text("cpu 0 0 0 1000 0 0 0 0 0 0\n")
+        self.timing = timing_conditions.Settings(
+            proc_stat=proc_stat, lock_name=f"test_{self.root.name}",
+            idle_sample_interval_seconds=0.01, idle_timeout_seconds=0, idle_after_run_seconds=0.1,
+            largest_log_gap_seconds=1)
+        ladders = mock.patch.dict(rc.LADDERS, {
+            codec: dataclasses.replace(ladder, by_distance={
+                distance: ladder.by_distance[distance] for distance in self.LADDER_DISTANCES})
+            for codec, ladder in rc.LADDERS.items()})
+        ladders.start()
+        self.addCleanup(ladders.stop)
         testing_inputs.write_inputs(self.inputs)
         self._use_machine(rc.RTX_5060)
         path = mock.patch.dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}")
@@ -63,7 +80,7 @@ class StagesTest(unittest.TestCase):
     def _run(self, *stages: str) -> tuple[int, str]:
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            status = run_stages.main(self._arguments(*stages))
+            status = run_stages.main(self._arguments(*stages), self.timing)
         return status, output.getvalue()
 
     def _complete(self, stage: str) -> set[str]:
@@ -77,6 +94,8 @@ class StagesTest(unittest.TestCase):
 
 
 class SavingStagesTest(StagesTest):
+
+    LADDER_DISTANCES = (1.0,)
 
     def test_a_stage_leaves_document_and_bitstreams_of_every_run(self) -> None:
         self._use_machine(rc.GTX_1080_TI)
@@ -117,7 +136,7 @@ class SavingStagesTest(StagesTest):
                  "pathlib.Path(inputs[0]).write_text('changed')"),
                 ("one bitstream for every frame", "options['mode'] = 'inter'")):
             with self.subTest(reason):
-                self.setUp()
+                self._start_afresh()
                 self._set_hook(hook)
                 status, output = self._run("clic_rgb")
                 self.assertEqual(status, 1)
@@ -144,7 +163,7 @@ class SavingStagesTest(StagesTest):
                                ("the frames are not those", change_input),
                                ("is not part of the stage", remove_setting)):
             with self.subTest(reason):
-                self.setUp()
+                self._start_afresh()
                 self.assertEqual(self._run("clic_rgb")[0], 0)
                 change()
                 status, output = self._run("clic_rgb")
@@ -163,7 +182,8 @@ class SavingStagesTest(StagesTest):
                        "os.getpid()))\ntime.sleep(60)")
         driver = subprocess.Popen(
             [sys.executable, "-c", f"import sys; sys.path[:] = {sys.path!r}; import run_stages; "
-             "run_stages.main(sys.argv[1:])", *self._arguments("clic_rgb")],
+             "import timing_conditions; run_stages.main(sys.argv[1:], timing_conditions.Settings("
+             f"lock_name={self.timing.lock_name!r}))", *self._arguments("clic_rgb")],
             stdout=subprocess.DEVNULL)
         while not started.exists() or not started.read_text():
             self.assertIsNone(driver.poll())
@@ -195,6 +215,12 @@ class SavingStagesTest(StagesTest):
 
 class ScoringStageTest(StagesTest):
 
+    def _start_afresh(self) -> None:
+        super()._start_afresh()
+        presets = mock.patch.object(rc, "NVENC_PRESETS", (1,))
+        presets.start()
+        self.addCleanup(presets.stop)
+
     def test_a_curve_keeps_documents_and_scores_but_no_bitstreams(self) -> None:
         status, output = self._run("uvg_v")
         self.assertEqual(status, 0, output)
@@ -205,7 +231,7 @@ class ScoringStageTest(StagesTest):
                  for path in (self.results / "uvg_v").glob("nvenc-av1_preset=1_mode=inter_x/**/*")
                  if path.is_file()}
         self.assertEqual(files, {
-            *(f"nvenc-av1_preset=1_mode=inter_x/scores_{number}.json" for number in (1, 2, 3)),
+            *(f"nvenc-av1_preset=1_mode=inter_x/scores_{number}.json" for number in (1, 2)),
             *(f"nvenc-av1_preset=1_mode=inter_x/nvenc-av1_preset=1_mode=inter_qp={qp}"
               "_3840x2160_x/run.json" for qp in rc.LADDERS["nvenc-av1"].settings)})
         self.assertEqual(self._run("uvg_v")[0], 0)
@@ -226,11 +252,6 @@ class ScoringStageTest(StagesTest):
 
 class RoundsTest(StagesTest):
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.proc_stat = self.root / "stat"
-        self.proc_stat.write_text("cpu 0 0 0 1000 0 0 0 0 0 0\n")
-
     def _time(self, count: int = 1, machine: str = rc.GTX_1080_TI,
               encoders: tuple[str, ...] = ("",), name: str = "round_1") -> list[str]:
         """Run the first runs of a round of each encoder, by their names; returns the names."""
@@ -242,7 +263,7 @@ class RoundsTest(StagesTest):
         with (run_results.ResultsDirectory(self.results) as results,
               contextlib.redirect_stdout(io.StringIO())):
             runner = run_stages.StageRunner(machine, self.inputs, None, Programs(self.tools),
-                                            results, self.proc_stat, idle_timeout_seconds=0)
+                                            results, self.timing)
             runner.check(name, stage)
             runner.run(name, stage)
         return [run.name for run in stage.runs]
@@ -250,8 +271,8 @@ class RoundsTest(StagesTest):
 
 class TimedStagesTest(RoundsTest):
 
-    def setUp(self) -> None:
-        super().setUp()
+    def _start_afresh(self) -> None:
+        super()._start_afresh()
         self._use_machine(rc.GTX_1080_TI)
 
     def _disturb_once(self, code: str) -> None:
@@ -269,7 +290,7 @@ class TimedStagesTest(RoundsTest):
         encoders = ("libjxl", "gjxl", "cujpegxl", "nvjpeg")
         for machine, encoders in ((rc.RTX_5060, (*encoders, "nvenc")), (rc.GTX_1080_TI, encoders)):
             with self.subTest(machine):
-                self.setUp()
+                self._start_afresh()
                 self._use_machine(machine)
                 for name in self._time(1, machine, encoders):
                     log = self.results / "round_1" / name / "nvidia_smi.csv"
@@ -320,7 +341,7 @@ class TimedStagesTest(RoundsTest):
                               ("logs nothing", {"log_samples": 0, "log_ends": True}),
                               ("nvidia-smi logged", {"not_logged": "temperature.gpu"})):
             with self.subTest(reason):
-                self.setUp()
+                self._start_afresh()
                 testing_programs.write_nvidia_smi(self.root / "bin", rc.GTX_1080_TI, **state)
                 self._set_hook("import time; time.sleep(0.3)")
                 with self.assertRaisesRegex(RunDisturbed, reason):
@@ -330,7 +351,7 @@ class TimedStagesTest(RoundsTest):
 
     def test_a_run_with_a_silent_log_is_kept_apart_and_repeated(self) -> None:
         testing_programs.write_nvidia_smi(self.root / "bin", rc.GTX_1080_TI, log_samples=1)
-        self._disturb_once("import time; time.sleep(3.2)")
+        self._disturb_once("import time; time.sleep(1.2)")
         [name] = self._time()
         self.assertEqual(self._complete("round_1"), {name})
         [reason] = self._rejected_reasons()
@@ -351,10 +372,10 @@ class TimedStagesTest(RoundsTest):
         def use_cpu() -> None:
             # So many ticks that the CPU time of this program does not matter.
             for step in itertools.count(1):
-                partial = self.proc_stat.with_suffix(".part")
+                partial = self.timing.proc_stat.with_suffix(".part")
                 partial.write_text(f"cpu {step * cpu_percent * 1000} 0 0 "
                                    f"{step * (100 - cpu_percent) * 1000} 0 0 0 0 0 0\n")
-                partial.replace(self.proc_stat)
+                partial.replace(self.timing.proc_stat)
                 if ended.wait(0.01):
                     return
 
@@ -376,10 +397,7 @@ class TimedStagesTest(RoundsTest):
         self.assertEqual(self._complete("round_1"), {name})
 
     def test_a_run_that_leaves_the_machine_in_use_is_rejected(self) -> None:
-        gpu = self.root / "bin" / "gpu.json"
-        self._set_hook(f"gpu_state = pathlib.Path({str(gpu)!r})\n"
-                       "gpu_state.write_text(gpu_state.read_text().replace("
-                       "'\"utilization.gpu\": \"0\"', '\"utilization.gpu\": \"50\"'))")
+        self._set_hook(testing_programs.set_gpu_value(self.root / "bin", "utilization.gpu", "50"))
         with self.assertRaisesRegex(ResultsError, "another program uses"):
             self._time()
         self.assertFalse(self._complete("round_1"))
@@ -387,21 +405,21 @@ class TimedStagesTest(RoundsTest):
         self.assertIn("after the run", reason)
 
     def test_two_drivers_do_not_time_at_once(self) -> None:
-        with timing_conditions.only_timed_runs():
+        with timing_conditions.only_timed_runs(self.timing.lock_name):
             with self.assertRaisesRegex(ResultsError, "another program does timed runs"):
                 self._time()
         self._time()
 
     def test_files_are_not_saved_next_to_timed_runs(self) -> None:
-        with timing_conditions.only_timed_runs():
+        with timing_conditions.only_timed_runs(self.timing.lock_name):
             status, output = self._run("uvg_f")
         self.assertEqual(status, 1)
         self.assertIn("another program does timed runs", output)
         self.assertFalse(self._complete("uvg_f"))
 
     def test_a_failing_query_of_the_gpu_after_a_run_disturbs_it(self) -> None:
-        gpu = self.root / "bin" / "gpu.json"
-        self._disturb_once(f"pathlib.Path({str(gpu)!r}).unlink()")
+        gpu = self.root / "bin" / "gpu"
+        self._disturb_once(f"import shutil; shutil.rmtree({str(gpu)!r})")
         with self.assertRaisesRegex(RunDisturbed, "nvidia-smi ended with status 1"):
             self._time()
         [reason] = self._rejected_reasons()
@@ -414,10 +432,7 @@ class TimedStagesTest(RoundsTest):
                 self._time(2)
 
     def test_a_machine_that_changes_during_a_run_disturbs_it(self) -> None:
-        gpu = self.root / "bin" / "gpu.json"
-        self._set_hook(f"gpu_state = pathlib.Path({str(gpu)!r})\n"
-                       "gpu_state.write_text(gpu_state.read_text().replace("
-                       "'\"values\": {', '\"values\": {\"driver_version\": \"2\", '))")
+        self._set_hook(testing_programs.set_gpu_value(self.root / "bin", "driver_version", "2"))
         with self.assertRaisesRegex(ResultsError, "another machine state"):
             self._time()
         [reason] = self._rejected_reasons()
@@ -443,9 +458,7 @@ class LockedClockTest(RoundsTest):
 
     def test_without_the_lock_no_run_starts_and_the_user_is_told_what_to_do(self) -> None:
         self._set_sm_clock("1500 MHz")
-        runner = functools.partial(run_stages.StageRunner, proc_stat=self.proc_stat)
-        with mock.patch.object(run_stages, "StageRunner", runner):
-            status, output = self._run("round_1")
+        status, output = self._run("round_1")
         self.assertEqual(status, 1)
         for text in ("not locked at 2700 MHz", "1500", "administrator",
                      "nvidia-smi -lgc 2700,2700", "same arguments"):
@@ -478,10 +491,9 @@ class LockedClockTest(RoundsTest):
                 self.assertEqual(conditions.get("locked_clocks_mhz"), expected)
 
     def test_a_lost_lock_ends_the_round_at_the_next_run_of_nvenc(self) -> None:
-        gpu = self.root / "bin" / "gpu.json"
         # The log next to the encodes of the check has already started then.
-        self._set_hook(f"gpu_state = pathlib.Path({str(gpu)!r})\n"
-                       "gpu_state.write_text(gpu_state.read_text().replace('2692', '1500'))")
+        self._set_hook(testing_programs.set_gpu_value(self.root / "bin", "clocks.current.sm",
+                                                      "1500 MHz"))
         encoders = ("cujpegxl", "nvenc-hevc_preset=4_mode=inter", "nvenc-av1")
         with self.assertRaisesRegex(timing_conditions.ClockNotLocked, "2700 MHz"):
             self._time_rtx_5060(*encoders)

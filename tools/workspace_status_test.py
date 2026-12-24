@@ -66,13 +66,6 @@ class WorkspaceStatusTest(unittest.TestCase):
                             self._git("rev-parse", "HEAD^{tree}"))
         self.assertEqual(self._git("status", "--porcelain"), "?? new")
 
-    def test_repository_without_commits(self) -> None:
-        self._git("init", "--quiet")
-        stamp = self._stamp()
-        self.assertEqual(stamp["STABLE_CUJPEGXL_EVAL_COMMIT"], "none")
-        self._git("add", "--all")
-        self.assertEqual(stamp["STABLE_CUJPEGXL_EVAL_TREE"], self._git("write-tree"))
-
     def test_variant(self) -> None:
         self._commit()
         self.assertEqual(self._stamp(CUJPEGXL_VARIANT="name")["STABLE_CUJPEGXL_VARIANT"], "name")

@@ -3,20 +3,17 @@
 
 """Write the manifest of the Orin's runs, which run_orin_stages.sh executes there.
 
-The runs are grouped into the stages that experiment_stages.py describes.
+experiment_stages.py describes the stages. The manifest has these files:
 
-STAGE.tsv has one run per line, with tab-separated fields: "timed", "real_time" or "saving",
-the name of the run, the build, the environment variable NAME=VALUE that the program gets or
-"-", the program and its arguments, with file names relative to the directory of the inputs.
-STAGE.sha256 has the checksums of the frames. conditions.txt has the lines that
-orin_conditions.sh must print for the timed and the real-time runs, and
-tegrastats_interval_ms.txt the interval of the log that is taken next to the timed runs.
-
-Runs with the argument --pipeline-depth=chosen take the first depth in STAGE.pipeline_depths
-that dropped no frame, or the last one. That file has the depths in ascending order, each with
-the name of the run of the stage that tells whether it drops frames.
-
-This program uses the standard library only, so that it also works without Bazel.
+  STAGE.tsv                   one run per line, with tab-separated fields: "timed", "real_time" or
+                              "saving", the name, the build, an environment variable NAME=VALUE or
+                              "-", the program and its arguments
+  STAGE.sha256                the checksums of the frames
+  STAGE.pipeline_depths       the depths among which --pipeline-depth=chosen selects the first one
+                              that dropped no frame, or else the last one, each with the run that
+                              tests it
+  conditions.txt              what orin_conditions.sh must print for timed and real-time runs
+  tegrastats_interval_ms.txt  the interval of tegrastats next to the timed runs
 """
 
 from __future__ import annotations

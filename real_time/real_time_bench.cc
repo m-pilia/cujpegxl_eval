@@ -1,18 +1,8 @@
 // Copyright (c) 2026 Martino Pilia
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Replays raw 4:2:0 frames in real time into cujpegxl, and measures the latency of every
-// frame, the dropped frames, and the CPU time, GPU use, power and memory.
-//
-// The frames are held in pinned host memory. Every frame period one of them is released: if
-// an input buffer on the GPU is free, the frame is copied there and encoded, otherwise it is
-// dropped. The latency of a frame counts from its scheduled release to its complete bitstream
-// in host memory. A frame can wait in its buffer until the encoder accepts it.
-//
-// The run document has one row. All its values are of the frames released in the measured time,
-// which follows the warm-up, and of that time; frames in flight at its start and at its end are
-// not separated. Its power, GPU use and the lines of tegrastats exist only with
-// --tegrastats-interval-ms.
+// Replays raw 4:2:0 frames in real time into cujpegxl. doc/real_time_results.md describes the
+// results.
 
 #include <chrono>
 #include <cstdint>
@@ -44,6 +34,7 @@
 namespace {
 
 using cujpegxl_eval::Clock;
+using cujpegxl_eval::microseconds;
 
 constexpr const char* USAGE =
     "real_time_bench: replay raw frames in real time into cujpegxl.\n"
@@ -140,10 +131,6 @@ Options parse_options(const std::vector<std::string>& args) {
         throw std::invalid_argument("at least one input file is required");
     }
     return options;
-}
-
-double microseconds(Clock::duration duration) {
-    return std::chrono::duration<double, std::micro>(duration).count();
 }
 
 struct CpuTime {

@@ -3,17 +3,12 @@
 
 """Compare the files that the same encoders write on a machine and on the RTX 5060.
 
-The compression of some codecs is measured on the files of the RTX 5060 only. This holds for
-another machine if they write practically the same files there. For each of them, the program
-compares the sizes of the timed encodes at 2160p with those of the RTX 5060's files at each
-effort and, on the Orin, the SSIMULACRA2 of the files of the stage "comparison". On the Orin,
-it also compares cujpegxl's files of the still images; that has no limit, as each machine's own
-files are used.
-
-OUTPUT holds the differences, and in "stages" the stages in which the machine must encode the
-timed frames itself, because a mean absolute difference exceeds its limit in
-run_configuration.py. A size counts for its effort, SSIMULACRA2 for all efforts of its codec.
-The differences of the sizes are relative. The program uses the standard library only.
+The compression of some codecs is measured on the files of the RTX 5060 only, which is valid for
+another machine if they write practically the same files there. OUTPUT has the differences of the
+file sizes, as fractions, and of SSIMULACRA2, and in "stages" the stages in which the machine must
+encode the timed frames itself: a size over its limit in run_configuration.py counts for its
+effort, SSIMULACRA2 for all efforts of its codec. The differences of cujpegxl have no limit, as its
+files are never taken from another machine.
 """
 
 from __future__ import annotations
@@ -98,7 +93,7 @@ def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
         _require_same_commit([*documents.values(), *reference_documents.values()])
         for run in machine.stage(name).runs:
             if (run.encoder.codec in rc.CODECS_WITH_FILES_OF_RTX_5060[machine.name]
-                    and run.frames.input_name == experiment_stages.TIMED_FRAMES):
+                    and run.frames.input_name == benchmark_runs.TIMED_FRAMES):
                 files = reference_documents[reference_runs[file_setting(run)]].rows
                 [row] = documents[run.name].rows
                 differences.setdefault((run.encoder.codec, run.encoder.settings["effort"]),

@@ -5,8 +5,7 @@
 
 A complete result is a directory that appears under its name only once all its files are
 written, checked and flushed to the disk. The machines of the evaluation all use this layout,
-RESULTS/STAGE/RUN with a run document. This module uses the standard library only, so that it
-also works without Bazel.
+RESULTS/STAGE/RUN with a run document.
 """
 
 from __future__ import annotations

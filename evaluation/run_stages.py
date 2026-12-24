@@ -3,28 +3,16 @@
 
 """Run stages of the experiments on the GTX 1080 Ti or the RTX 5060, whichever this machine has.
 
-experiment_stages.py describes the stages of each machine. A complete result is a directory in
-RESULTS/STAGE that holds
+experiment_stages.py describes the stages. A complete result is a directory in RESULTS/STAGE:
 
   RUN    the run document run.json, and
            the bitstreams, for the stages that save files;
            nvidia_smi.csv and conditions.json, for the timed runs;
-  CURVE  the run documents of the curve in RUN/run.json, and those of quality_benchmark in
-         scores_1.json, scores_2.json..., for the stages whose files are not kept.
+  CURVE  RUN/run.json of every run of the curve, and the scores in scores_1.json,
+         scores_2.json..., for the stages whose files are not kept.
 
-It appears there only when it is complete, and is then never repeated: to continue after an
-interruption, start the same stages again. A run that failed is kept in RESULTS/rejected with
-the reason, and ends the program. A timed run whose measurement conditions were violated is kept
-there too, and repeated. Exit status 3 means that the disk is too full.
-
-The GPU clock of the RTX 5060 must be locked for the timed runs, which only the user can do. The
-program encodes with NVENC before every round to see whether it is, keeps these encodes in
-RESULTS/clock_checks like a timed run, and ends if the clock is not locked. It also ends when a
-timed run of NVENC shows that the lock is gone.
-
-The results of a directory all come from the same programs, the same machine in the same state,
-and the same inputs and settings; the program refuses to add others. It changes no setting of
-the machine. It uses the standard library only, so that it also works without Bazel.
+To continue after an interruption, start the same stages again. Failed and disturbed runs are kept
+in RESULTS/rejected with the reason. Exit status 3 means that the disk is too full.
 """
 
 from __future__ import annotations
@@ -44,7 +32,7 @@ import threading
 from typing import Callable, Iterator, Sequence
 
 import benchmark_runs
-import experiment_stages
+import command_line
 import run_configuration as rc
 import run_results
 import scoring
@@ -61,8 +49,6 @@ _HOW_TO_LOCK = """Lock the clock, as this program cannot do it:
   2. In a PowerShell on Windows that runs as administrator: nvidia-smi -lgc {mhz},{mhz}
   3. Start this program again with the same arguments. It continues with the first missing run."""
 
-# The load that a run caused itself can still be reported for a moment after it.
-_IDLE_AFTER_RUN_SECONDS = 10
 _ATTEMPTS = 3
 
 # libjxl at effort 8 and 9 keeps few threads busy, and needs about 290 bytes per pixel.
@@ -77,16 +63,12 @@ class DiskFull(Exception):
     pass
 
 
-def _curves(runs: Sequence[benchmark_runs.Run]) -> dict[str, list[benchmark_runs.Run]]:
-    by_curve: dict[str, list[benchmark_runs.Run]] = {}
-    for run in runs:
-        by_curve.setdefault(run.curve, []).append(run)
-    return by_curve
-
-
-def _log(message: str) -> None:
-    print(f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {message}",
-          flush=True)
+def _runs_by_result(stage: Stage) -> dict[str, list[benchmark_runs.Run]]:
+    """The runs of each directory in RESULTS/STAGE."""
+    by_result: dict[str, list[benchmark_runs.Run]] = {}
+    for run in stage.runs:
+        by_result.setdefault(run.curve if stage.kind is Kind.SCORING else run.name, []).append(run)
+    return by_result
 
 
 class _Budget:
@@ -143,17 +125,14 @@ class StageRunner:
     datasets: pathlib.Path | None
     programs: Programs
     results: run_results.ResultsDirectory
-    proc_stat: pathlib.Path = pathlib.Path("/proc/stat")
-    # Before a run, whoever uses the machine may finish.
-    idle_timeout_seconds: float = 15 * 60
+    timing: timing_conditions.Settings
 
     def check(self, name: str, stage: Stage) -> None:
         """ResultsError unless all present results of the stage are among its runs."""
         for program in sorted({run.program for run in stage.runs}
                               | ({"quality_benchmark"} if stage.kind is Kind.SCORING else set())):
             self.results.require_same(f"program_{program}", self.programs.checksum(program))
-        expected = (_curves(stage.runs) if stage.kind is Kind.SCORING
-                    else {run.name: [run] for run in stage.runs})
+        expected = _runs_by_result(stage)
         for result in (self.results.path / name).glob("*"):
             if result.name not in expected:
                 raise ResultsError(f"{result} is not part of the stage as it is now")
@@ -203,10 +182,11 @@ class StageRunner:
 
     def _require_idle_machine(self) -> None:
         clock = timing_conditions.ClockRate()
-        if not timing_conditions.wait_until_idle(self.idle_timeout_seconds, self.proc_stat):
+        if not timing_conditions.wait_until_idle(self.timing.idle_timeout_seconds, self.timing):
             raise ResultsError("another program uses the CPU or the GPU")
-        if clock.describe_error():
-            raise ResultsError(clock.describe_error())
+        clock_problem = timing_conditions.describe_clock_rate_error(clock.error())
+        if clock_problem:
+            raise ResultsError(clock_problem)
 
     def _time_once(self, run: benchmark_runs.Run, stage: Stage, result: str) -> None:
         state = timing_conditions.machine_state()
@@ -216,17 +196,21 @@ class StageRunner:
         with self.results.new(result) as work:
             clock = timing_conditions.ClockRate()
             with timing_conditions.GpuLog(work / timing_conditions.GPU_LOG,
-                                          self._gpu_log_columns(run)):
+                                          self._gpu_log_columns(run),
+                                          self.timing.largest_log_gap_seconds):
                 self._encode(run, stage, work)
+            clock_error = clock.error()
             (work / "conditions.json").write_text(json.dumps(
-                {"clock_rate_error": clock.error(), **self._check_gpu_log(work, run)}) + "\n")
-            if clock.describe_error():
-                raise RunDisturbed(clock.describe_error())
+                {"clock_rate_error": clock_error, **self._check_gpu_log(work, run)}) + "\n")
+            clock_problem = timing_conditions.describe_clock_rate_error(clock_error)
+            if clock_problem:
+                raise RunDisturbed(clock_problem)
             state_after = timing_conditions.machine_state()
             if state_after != state:
                 raise RunDisturbed(f"the state of the machine changed from {state} "
                                    f"to {state_after}")
-            if not timing_conditions.wait_until_idle(_IDLE_AFTER_RUN_SECONDS, self.proc_stat):
+            if not timing_conditions.wait_until_idle(self.timing.idle_after_run_seconds,
+                                                     self.timing):
                 raise RunDisturbed("another program uses the CPU or the GPU after the run")
 
     def _time(self, run: benchmark_runs.Run, stage: Stage, result: str) -> None:
@@ -237,12 +221,12 @@ class StageRunner:
             except RunDisturbed as error:
                 if attempt == _ATTEMPTS:
                     raise
-                _log(f"attempt {attempt} was disturbed: {error}")
+                command_line.log(f"attempt {attempt} was disturbed: {error}")
                 self._require_idle_machine()
 
     def _require_locked_clock(self, name: str, stage: Stage, lock: rc.ClockLock) -> None:
         self.results.require_same("locked_clock", {"set_mhz": lock.set_mhz})
-        _log(f"checking that the GPU clock is locked at {lock.set_mhz} MHz")
+        command_line.log(f"checking that the GPU clock is locked at {lock.set_mhz} MHz")
         now = datetime.datetime.now(datetime.timezone.utc)
         self._time(benchmark_runs.clock_check_run(self.inputs, lock.check), stage,
                    f"clock_checks/{name}.{now:%Y%m%dT%H%M%S.%fZ}")
@@ -253,7 +237,7 @@ class StageRunner:
         if self.machine in rc.CLOCK_LOCKS:
             self._require_locked_clock(name, stage, rc.CLOCK_LOCKS[self.machine])
         for index, (result, run) in enumerate(missing.items(), 1):
-            _log(f"{result}, {index}/{len(missing)} missing runs")
+            command_line.log(f"{result}, {index}/{len(missing)} missing runs")
             self._time(run, stage, result)
 
     def _require_space(self, runs: Sequence[benchmark_runs.Run]) -> None:
@@ -269,7 +253,7 @@ class StageRunner:
         pixels = _Budget(_CPU_ENCODER_PIXELS)
 
         def save(result: str, run: benchmark_runs.Run) -> None:
-            _log(result)
+            command_line.log(result)
             self._require_space([run])
             with self.results.new(result, run.name) as work:
                 self._encode(run, stage, work)
@@ -294,7 +278,7 @@ class StageRunner:
         def process(result: str, runs: list[benchmark_runs.Run]) -> None:
             with self.results.new(result, result) as work:
                 with encoding:
-                    _log(result)
+                    command_line.log(result)
                     self._require_space(runs)
                     documents = []
                     for run in runs:
@@ -310,27 +294,24 @@ class StageRunner:
                                                        for result, runs in missing.items()])])
 
     def run(self, name: str, stage: Stage) -> None:
-        def is_missing(result: str) -> bool:
-            return not (self.results.path / result).exists()
-
-        missing = {f"{name}/{run.name}": run for run in stage.runs
-                   if is_missing(f"{name}/{run.name}")}
+        missing = {f"{name}/{result}": runs for result, runs in _runs_by_result(stage).items()
+                   if not (self.results.path / name / result).exists()}
         if stage.kind is Kind.TIMED:
             if missing:
-                with timing_conditions.only_timed_runs():
-                    self._time_all(name, stage, missing)
+                with timing_conditions.only_timed_runs(self.timing.lock_name):
+                    self._time_all(name, stage,
+                                   {result: run for result, [run] in missing.items()})
         else:
-            timing_conditions.require_no_timed_runs()
+            timing_conditions.require_no_timed_runs(self.timing.lock_name)
             if stage.kind is Kind.SAVING:
-                self._save_all(stage, missing)
+                self._save_all(stage, {result: run for result, [run] in missing.items()})
             else:
-                self._score_all(stage, {
-                    f"{name}/{curve}": runs for curve, runs in _curves(stage.runs).items()
-                    if is_missing(f"{name}/{curve}")})
-        _log(f"{name} is complete")
+                self._score_all(stage, missing)
+        command_line.log(f"{name} is complete")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None,
+         timing: timing_conditions.Settings = timing_conditions.Settings()) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--inputs", type=pathlib.Path, required=True,
@@ -346,32 +327,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         machine = timing_conditions.machine()
-        known = experiment_stages.stages(machine, args.inputs)
-        unknown = [name for name in args.stages if name not in known]
-        if unknown:
-            parser.error(f"{machine} has no stages {', '.join(unknown)}; it has "
-                         f"{', '.join(known)}")
-        selected = {name: known[name]() for name in args.stages}
+        selected = command_line.select_stages(parser, machine, args.inputs, args.stages)
         if args.datasets_root is None and any(stage.kind is Kind.SCORING
                                               for stage in selected.values()):
             parser.error("the stages that are scored need --datasets-root")
-        _log(f"process group {os.getpgrp()} runs {', '.join(selected)}")
+        command_line.log(f"process group {os.getpgrp()} runs {', '.join(selected)}")
         with run_results.ResultsDirectory(args.results) as results:
             runner = StageRunner(machine, args.inputs.resolve(),
                                  args.datasets_root and args.datasets_root.resolve(),
-                                 Programs(args.tools), results)
+                                 Programs(args.tools), results, timing)
             for name, stage in selected.items():
                 runner.check(name, stage)
             for name, stage in selected.items():
                 runner.run(name, stage)
     except DiskFull as error:
-        _log(f"error: {error}")
+        command_line.log(f"error: {error}")
         return _STATUS_DISK_FULL
     except timing_conditions.ClockNotLocked as error:
-        _log(f"error: {error}\n{_HOW_TO_LOCK.format(mhz=rc.CLOCK_LOCKS[machine].set_mhz)}")
+        how_to_lock = _HOW_TO_LOCK.format(mhz=rc.CLOCK_LOCKS[machine].set_mhz)
+        command_line.log(f"error: {error}\n{how_to_lock}")
         return 1
     except (OSError, ValueError, ProgramError, ResultsError, RunRejected) as error:
-        _log(f"error: {error}")
+        command_line.log(f"error: {error}")
         return 1
     return 0
 

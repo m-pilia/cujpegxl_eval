@@ -7,7 +7,7 @@
 #   STABLE_CUJPEGXL_VARIANT      $CUJPEGXL_VARIANT, only if set: the name of the
 #                                modification applied to that commit
 #   STABLE_CUJPEGXL_EVAL_COMMIT  the commit of this repository, with "-dirty" if
-#                                the files differ from it; "none" before the first
+#                                the files differ from it
 #   STABLE_CUJPEGXL_EVAL_TREE    the git tree of this repository's files as built
 # Source trees without git provide the STABLE_CUJPEGXL_EVAL_* lines in a
 # SOURCE_VERSION file.
@@ -30,9 +30,8 @@ if [[ -e .git ]]; then
     export GIT_INDEX_FILE=$scratch/index
     git add -A
     tree=$(git write-tree)
-    if ! commit=$(git rev-parse --quiet --verify HEAD); then
-        commit=none
-    elif [[ $(git rev-parse 'HEAD^{tree}') != "$tree" ]]; then
+    commit=$(git rev-parse HEAD)
+    if [[ $(git rev-parse 'HEAD^{tree}') != "$tree" ]]; then
         commit+=-dirty
     fi
     echo "STABLE_CUJPEGXL_EVAL_COMMIT $commit"

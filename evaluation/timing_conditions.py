@@ -1,20 +1,13 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The conditions of timed runs on the GTX 1080 Ti and the RTX 5060.
-
-nvidia-smi logs the state of the GPU next to every run: always the temperature and the reasons
-for reduced clocks, and the clocks and the power where reading them does not slow down the run.
-A reduced clock does not invalidate a run, it is part of the result. Another program that uses
-the machine after the run does, and so does a run of NVENC without the lock of the GPU clock on
-the machine that has one. This module uses the standard library only, so that it also works
-without Bazel.
-"""
+"""The conditions of timed runs on the GTX 1080 Ti and the RTX 5060."""
 
 from __future__ import annotations
 
 import contextlib
 import csv
+import dataclasses
 import errno
 import itertools
 import os
@@ -33,11 +26,23 @@ from run_results import ResultsError, RunDisturbed, RunRejected
 
 GPU_LOG = "nvidia_smi.csv"
 
-_LARGEST_LOG_GAP_SECONDS = 3 * rc.NVIDIA_SMI_INTERVAL_SECONDS
 _LOG_START_TIMEOUT_SECONDS = 20
-
 _IDLE_SAMPLES = 3
-_IDLE_SAMPLE_INTERVAL_SECONDS = 0.25
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """How the machine is watched."""
+
+    proc_stat: pathlib.Path = pathlib.Path("/proc/stat")
+    # Only one program at a time does timed runs under this name.
+    lock_name: str = "cujpegxl_eval_timed_runs"
+    idle_sample_interval_seconds: float = 0.25
+    # Before a run, whoever uses the machine may finish.
+    idle_timeout_seconds: float = 15 * 60
+    # The load that a run caused itself can still be reported for a moment after it.
+    idle_after_run_seconds: float = 10
+    largest_log_gap_seconds: float = 3 * rc.NVIDIA_SMI_INTERVAL_SECONDS
 
 
 class ClockNotLocked(RunRejected):
@@ -72,12 +77,12 @@ def machine() -> str:
 
 
 @contextlib.contextmanager
-def only_timed_runs() -> Iterator[None]:
+def only_timed_runs(lock_name: str) -> Iterator[None]:
     """ResultsError if another program on this machine is within this context."""
     with socket.socket(socket.AF_UNIX) as lock:
         try:
             # An abstract address, which is no file and is free again when the program ends.
-            lock.bind("\0cujpegxl_eval_timed_runs")
+            lock.bind(f"\0{lock_name}")
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
@@ -85,9 +90,9 @@ def only_timed_runs() -> Iterator[None]:
         yield
 
 
-def require_no_timed_runs() -> None:
+def require_no_timed_runs(lock_name: str) -> None:
     """ResultsError if a program on this machine is within only_timed_runs."""
-    with only_timed_runs():
+    with only_timed_runs(lock_name):
         pass
 
 
@@ -130,23 +135,23 @@ class OtherPrograms:
         return (busy - busy_before) / max(everything - all_before, 1e-9)
 
 
-def _is_idle(proc_stat: pathlib.Path) -> bool:
-    others = OtherPrograms(proc_stat)
+def _is_idle(settings: Settings) -> bool:
+    others = OtherPrograms(settings.proc_stat)
     utilizations = []
     for _ in range(_IDLE_SAMPLES):
         [utilization] = _query_gpu("utilization.gpu")
         # nvidia-smi sometimes has no value under WSL2.
         if utilization.isdigit():
             utilizations.append(int(utilization))
-        time.sleep(_IDLE_SAMPLE_INTERVAL_SECONDS)
+        time.sleep(settings.idle_sample_interval_seconds)
     return (bool(utilizations) and max(utilizations) <= rc.MAX_IDLE_GPU_UTILIZATION
             and others.cpu_share() <= rc.MAX_OTHER_PROGRAMS_CPU_SHARE)
 
 
-def wait_until_idle(timeout_seconds: float, proc_stat: pathlib.Path) -> bool:
+def wait_until_idle(timeout_seconds: float, settings: Settings) -> bool:
     """Whether no other program uses the machine, at the latest after the timeout."""
     deadline = time.monotonic() + timeout_seconds
-    while not _is_idle(proc_stat):
+    while not _is_idle(settings):
         if time.monotonic() > deadline:
             return False
     return True
@@ -159,8 +164,8 @@ def _adjusted_and_raw_clock() -> tuple[float, float]:
 class ClockRate:
     """The rate of the clock that the benchmark programs use, from now on.
 
-    The kernel speeds this clock up or slows it down to follow another one: normally by a few
-    millionths, but WSL2 has been seen to do so by 6%. The raw clock is never adjusted.
+    The kernel speeds this clock up or slows it down to follow another one. The raw clock is
+    never adjusted.
     """
 
     def __init__(self, sample: Callable[[], tuple[float, float]] = _adjusted_and_raw_clock
@@ -173,13 +178,13 @@ class ClockRate:
         (clock_before, raw_before), (clock, raw) = self._start, self._sample()
         return (clock - clock_before) / (raw - raw_before) - 1
 
-    def describe_error(self) -> str | None:
-        """None if the error is acceptable."""
-        error = self.error()
-        if abs(error) <= rc.MAX_CLOCK_RATE_ERROR:
-            return None
-        return (f"the kernel changes the rate of the clock by {error:+.2%}, so all measured times "
-                "are wrong by that much")
+
+def describe_clock_rate_error(error: float) -> str | None:
+    """None if the error is acceptable."""
+    if abs(error) <= rc.MAX_CLOCK_RATE_ERROR:
+        return None
+    return (f"the kernel changes the rate of the clock by {error:+.2%}, so all measured times "
+            "are wrong by that much")
 
 
 def read_gpu_log(path: pathlib.Path, columns: Sequence[str]) -> list[dict[str, str]]:
@@ -225,9 +230,11 @@ def locked_clocks(samples: Sequence[Mapping[str, str]], lock: rc.ClockLock
 class GpuLog:
     """Logs the given columns of nvidia-smi to a file while its context is open."""
 
-    def __init__(self, path: pathlib.Path, columns: Sequence[str]) -> None:
+    def __init__(self, path: pathlib.Path, columns: Sequence[str],
+                 largest_gap_seconds: float) -> None:
         self._path = path
         self._columns = columns
+        self._largest_gap_seconds = largest_gap_seconds
         self._first_sample_or_end = threading.Event()
         # Not the times that nvidia-smi logs: they follow the wall clock, which can be set.
         self._times: list[float] = []
@@ -272,5 +279,5 @@ class GpuLog:
             raise RunDisturbed("nvidia-smi ended before the program")
         times = [*(sample for sample in self._times if sample < end), end]
         gap = max(later - earlier for earlier, later in itertools.pairwise(times))
-        if gap > _LARGEST_LOG_GAP_SECONDS:
+        if gap > self._largest_gap_seconds:
             raise RunDisturbed(f"nvidia-smi logged nothing for {gap:.1f} s")

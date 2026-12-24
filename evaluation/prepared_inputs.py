@@ -1,10 +1,7 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Reads the manifests of the inputs that prepare_inputs.py writes.
-
-This module uses the standard library only, so that it also works without Bazel.
-"""
+"""Reads the manifests of the inputs that prepare_inputs.py writes."""
 
 from __future__ import annotations
 

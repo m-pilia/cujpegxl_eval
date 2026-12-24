@@ -5,20 +5,12 @@
 
 #include <algorithm>
 #include <cassert>
-#include <chrono>
 #include <optional>
 #include <stdexcept>
 
 #include "tools/benchmark/benchmark_stats.h"
 
 namespace cujpegxl_eval {
-namespace {
-
-double microseconds(Clock::duration duration) {
-    return std::chrono::duration<double, std::micro>(duration).count();
-}
-
-}  // namespace
 
 nlohmann::json frame_results(const std::vector<FrameRecord>& records, std::size_t first_measured,
                              const ReleaseSchedule& schedule, std::size_t inputs) {

@@ -16,8 +16,6 @@
   ablation_VARIANT     the files of a modified cujpegxl
   CODEC_eEFFORT        all files of the timed frames of libjxl or gjxl at an effort, needed
                        only for the efforts that fail the comparison between the machines
-
-This module uses the standard library only, so that it also works without Bazel.
 """
 
 from __future__ import annotations
@@ -31,10 +29,9 @@ from typing import Callable, Iterable
 import benchmark_runs
 import prepared_inputs
 import run_configuration as rc
-from benchmark_runs import Encoder
+from benchmark_runs import TIMED_FRAMES, Encoder
 
 PRODUCTION = "production"
-TIMED_FRAMES = "uvg_f_2160p"
 
 
 class Kind(enum.Enum):

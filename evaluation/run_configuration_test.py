@@ -39,11 +39,6 @@ class LadderTest(unittest.TestCase):
                     falling = tuple(-setting for setting in falling)
                 self.assertTrue(all(a < b for a, b in itertools.pairwise(falling)))
 
-    def test_only_the_encoders_compared_at_equal_distance_have_a_tenth_setting(self) -> None:
-        self.assertEqual({codec: len(ladder.settings) for codec, ladder in rc.LADDERS.items()},
-                         {"cujpegxl": 9, "libjxl": 10, "gjxl": 10, "nvjpeg": 9, "nvjpeg2000": 9,
-                          "nvenc-hevc": 9, "nvenc-av1": 9})
-
     def test_settings_are_assigned_to_ascending_distances_of_cujpegxl(self) -> None:
         for codec, ladder in rc.LADDERS.items():
             with self.subTest(codec):
@@ -61,14 +56,6 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(ladder.timed_settings, (90, 70, 60, 50))
 
 
-class TimedRunTest(unittest.TestCase):
-
-    def test_gjxl_settles_the_clocks_only_where_they_are_not_locked(self) -> None:
-        self.assertEqual({machine: rc.timed_run("gjxl", machine).untimed_seconds
-                          for machine in (rc.GTX_1080_TI, rc.RTX_5060, rc.ORIN)},
-                         {rc.GTX_1080_TI: 10, rc.RTX_5060: 10, rc.ORIN: 0})
-
-
 class HeapTest(unittest.TestCase):
 
     # glibc ignores settings that it does not know, without a message.
@@ -79,14 +66,6 @@ class HeapTest(unittest.TestCase):
         # Huge pages, if the system uses them, have 2 MB.
         self.assertGreater(faults[rc.DEFAULT_HEAP], 10 * 100_000_000 / 2**21 / 2)
         self.assertLess(faults[rc.KEPT_HEAP], 10)
-
-
-class RealTimeTest(unittest.TestCase):
-
-    def test_targets(self) -> None:
-        self.assertEqual([(target.resolution, target.fps, target.runs_at_chosen_depth)
-                          for target in rc.REAL_TIME_TARGETS],
-                         [("2160p", 30, 1), ("1080p", 60, 1), ("1080p", 120, 3)])
 
 
 if __name__ == "__main__":

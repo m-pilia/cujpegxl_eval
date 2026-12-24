@@ -1,10 +1,7 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Scoring of saved bitstreams with cujpegxl's quality_benchmark.
-
-This module uses the standard library only, so that it also works without Bazel.
-"""
+"""Scoring of saved bitstreams with cujpegxl's quality_benchmark."""
 
 from __future__ import annotations
 

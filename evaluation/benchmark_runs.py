@@ -4,9 +4,8 @@
 """The runs of the benchmark programs that the experiments consist of.
 
 A run is one process: one codec with one group of settings, on frames of one size. It either
-saves the bitstreams, untimed, or times the encodes, one after the other or in a replay in
-real time. This module uses the standard library
-only, so that it also works without Bazel.
+saves the bitstreams, untimed, or times the encodes, one after the other or in a replay in real
+time.
 """
 
 from __future__ import annotations
@@ -18,6 +17,8 @@ from typing import Mapping, Sequence
 
 import prepared_inputs
 import run_configuration as rc
+
+TIMED_FRAMES = "uvg_f_2160p"
 
 _RGB_CODECS = ("libjxl", "gjxl")
 
@@ -139,7 +140,7 @@ def video_runs(encoder: Encoder, frames: prepared_inputs.Frames) -> list[Run]:
     return runs
 
 
-def _length_options(length: rc.TimedRun, frame_count: int) -> tuple[str, str]:
+def _length_options(length: rc.RunLength, frame_count: int) -> tuple[str, str]:
     # The programs take no duration of 0; the number of frames is one pass.
     return (f"--min-warmup-seconds={length.untimed_seconds}" if length.untimed_seconds
             else f"--warmup={frame_count}",
@@ -168,7 +169,7 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
         for encoder in _timed_encoders(machine):
             frames = prepared_inputs.load_frames(inputs_dir, f"uvg_f_{resolution}",
                                                  encoder.frame_format)
-            length = _length_options(rc.timed_run(encoder.codec, machine), len(frames.files))
+            length = _length_options(rc.run_length(encoder.codec, machine), len(frames.files))
             rate_settings = (rc.DEFAULT_HEAP_DISTANCES if encoder.heap == rc.DEFAULT_HEAP
                              else encoder.ladder.timed_settings)
             runs += [_run(encoder, rate_setting, frames, length)
@@ -184,10 +185,10 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
     return runs
 
 
-def clock_check_run(inputs_dir: pathlib.Path, length: rc.TimedRun) -> Run:
+def clock_check_run(inputs_dir: pathlib.Path, length: rc.RunLength) -> Run:
     """Encodes with NVENC that show whether the GPU clock is locked."""
     encoder = Encoder("nvenc-av1", {"preset": 1, "mode": "intra"})
-    frames = prepared_inputs.load_frames(inputs_dir, "uvg_f_2160p", encoder.frame_format)
+    frames = prepared_inputs.load_frames(inputs_dir, TIMED_FRAMES, encoder.frame_format)
     return _run(encoder, encoder.ladder.by_distance[1.0], frames,
                 _length_options(length, len(frames.files)))
 

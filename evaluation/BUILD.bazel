@@ -187,7 +187,6 @@ py_test(
 
 py_library(
     name = "programs",
-    testonly = True,
     srcs = ["programs.py"],
     imports = ["."],
 )
@@ -203,7 +202,6 @@ py_test(
 
 py_library(
     name = "run_results",
-    testonly = True,
     srcs = ["run_results.py"],
     imports = ["."],
     deps = [
@@ -215,7 +213,6 @@ py_library(
 
 py_library(
     name = "timing_conditions",
-    testonly = True,
     srcs = ["timing_conditions.py"],
     imports = ["."],
     deps = [
@@ -237,7 +234,6 @@ py_test(
 
 py_library(
     name = "scoring",
-    testonly = True,
     srcs = ["scoring.py"],
     imports = ["."],
     deps = [
@@ -250,12 +246,21 @@ py_library(
 )
 
 py_library(
+    name = "command_line",
+    srcs = ["command_line.py"],
+    imports = ["."],
+    deps = [
+        ":experiment_stages",
+    ],
+)
+
+py_library(
     name = "run_stages",
-    testonly = True,
     srcs = ["run_stages.py"],
     imports = ["."],
     deps = [
         ":benchmark_runs",
+        ":command_line",
         ":experiment_stages",
         ":programs",
         ":run_configuration",
@@ -279,8 +284,6 @@ py_test(
     name = "run_stages_test",
     size = "medium",
     srcs = ["run_stages_test.py"],
-    # Only one program on a machine can do timed runs.
-    tags = ["exclusive"],
     deps = [
         ":experiment_stages",
         ":programs",
@@ -295,10 +298,10 @@ py_test(
 
 py_library(
     name = "score_stages",
-    testonly = True,
     srcs = ["score_stages.py"],
     imports = ["."],
     deps = [
+        ":command_line",
         ":experiment_stages",
         ":programs",
         ":run_configuration",
@@ -309,8 +312,34 @@ py_library(
 )
 
 py_library(
-    name = "compare_machines",
+    name = "testing_results",
     testonly = True,
+    srcs = ["testing_results.py"],
+    imports = ["."],
+    deps = [
+        ":benchmark_runs",
+        ":experiment_stages",
+        ":run_configuration",
+        ":score_stages",
+        ":testing_inputs",
+        ":testing_programs",
+        ":timing_conditions",
+    ],
+)
+
+py_test(
+    name = "score_stages_test",
+    size = "small",
+    srcs = ["score_stages_test.py"],
+    deps = [
+        ":run_configuration",
+        ":testing_results",
+        ":timing_conditions",
+    ],
+)
+
+py_library(
+    name = "compare_machines",
     srcs = ["compare_machines.py"],
     imports = ["."],
     deps = [
@@ -327,13 +356,8 @@ py_test(
     size = "small",
     srcs = ["compare_machines_test.py"],
     deps = [
-        ":benchmark_runs",
         ":compare_machines",
-        ":experiment_stages",
         ":run_configuration",
-        ":score_stages",
-        ":testing_inputs",
-        ":testing_programs",
-        ":timing_conditions",
+        ":testing_results",
     ],
 )

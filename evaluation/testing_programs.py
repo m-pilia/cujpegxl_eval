@@ -77,27 +77,45 @@ args.output.write_text(json.dumps({
     "rows": rows}))
 """
 
-_NVIDIA_SMI = """#!/usr/bin/env python3
-import json, pathlib, sys, time
-state = json.loads(pathlib.Path(__file__).with_name("gpu.json").read_text())
-options = dict(argument[2:].partition("=")[::2] for argument in sys.argv[1:])
-print_line = lambda values: print(", ".join(values), flush=True)
-fields = options["query-gpu"].split(",")
-if "loop" not in options:
-    print_line([state["values"].get(field, "0") for field in fields])
-    sys.exit()
-fields = [field for field in fields if field != state["not_logged"]]
-print_line(fields)
-line = ", ".join(state["values"].get(field, "0") for field in fields)
-# At once, so that also the log of a run without duration has them.
-at_once = min(state["log_samples"], 10)
-print("\\n".join([line] * at_once), end="\\n" * bool(at_once), flush=True)
-for _ in range(state["log_samples"] - at_once):
-    time.sleep(0.05)
-    print(line, flush=True)
-if state["log_ends"]:
-    sys.exit()
-time.sleep(60)
+# Reports the values in the directory "gpu" next to it, which has one file per field.
+_NVIDIA_SMI = """#!/usr/bin/env bash
+set -eu
+gpu=${0%/*}/gpu
+[[ -d $gpu ]]
+print_values() {
+    local field value values=()
+    for field in "$@"; do
+        value=0
+        if [[ -f $gpu/$field ]]; then value=$(<"$gpu/$field"); fi
+        values+=("$value")
+    done
+    print_line "${values[@]}"
+}
+print_line() { local line; printf -v line ', %s' "$@"; echo "${line:2}"; }
+for argument in "$@"; do
+    case $argument in
+        --query-gpu=*) IFS=, read -r -a fields <<< "${argument#*=}" ;;
+        --loop=*) loop=1 ;;
+    esac
+done
+if [[ -z ${loop:-} ]]; then
+    print_values "${fields[@]}"
+    exit
+fi
+. "${0%/*}/log_settings"
+logged=()
+for field in "${fields[@]}"; do
+    [[ $field == "$not_logged" ]] || logged+=("$field")
+done
+print_line "${logged[@]}"
+line=$(print_values "${logged[@]}")
+for ((sample = 0; sample < log_samples; ++sample)); do
+    # The first ones at once, so that also the log of a run without duration has them.
+    ((sample < 10)) || sleep 0.05
+    echo "$line"
+done
+[[ -z $log_ends ]] || exit 0
+exec sleep 60
 """
 
 
@@ -124,6 +142,11 @@ def write_tools(tools: pathlib.Path, machine: str) -> None:
              "gpu": rc.GPU_NAMES[machine]}))
 
 
+def set_gpu_value(directory: pathlib.Path, field: str, value: str) -> str:
+    """Code for a hook that changes what nvidia-smi in `directory` reports from then on."""
+    return f"pathlib.Path({str(directory / 'gpu' / field)!r}).write_text({value!r})"
+
+
 def write_nvidia_smi(directory: pathlib.Path, machine: str, utilization: str = "0",
                      log_samples: int = 1000, log_ends: bool = False,
                      not_logged: str = "", sm_clock: str = "2692 MHz") -> None:
@@ -133,8 +156,11 @@ def write_nvidia_smi(directory: pathlib.Path, machine: str, utilization: str = "
     that runs NVENC with a locked clock.
     """
     _write_program(directory / "nvidia-smi", _NVIDIA_SMI)
-    (directory / "gpu.json").write_text(json.dumps({
-        "values": {"name": rc.GPU_NAMES[machine], "utilization.gpu": utilization,
-                   "clocks.current.sm": sm_clock, "clocks.current.video": "2332 MHz",
-                   "utilization.encoder": "66 %"},
-        "log_samples": log_samples, "log_ends": log_ends, "not_logged": not_logged}))
+    (directory / "log_settings").write_text(
+        f"log_samples={log_samples} log_ends={'1' if log_ends else ''} not_logged={not_logged}\n")
+    gpu = directory / "gpu"
+    gpu.mkdir(exist_ok=True)
+    for field, value in (("name", rc.GPU_NAMES[machine]), ("utilization.gpu", utilization),
+                         ("clocks.current.sm", sm_clock), ("clocks.current.video", "2332 MHz"),
+                         ("utilization.encoder", "66 %")):
+        (gpu / field).write_text(value)

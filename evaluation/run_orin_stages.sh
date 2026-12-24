@@ -7,31 +7,20 @@
 # Usage: run_orin_stages.sh MANIFEST BUILDS INPUTS RESULTS STAGE...
 #
 #   MANIFEST  directory written by write_orin_manifest.py
-#   BUILDS    directory with one directory per build, "production" or the name of an ablation
-#             variant, that holds the programs encode_bench, rgb_bench and real_time_bench
+#   BUILDS    directory written by build_for_orin.sh
 #   INPUTS    directory written by prepare_inputs.py
 #   RESULTS   directory of the results, created if missing
 #
 # A complete run is a directory RESULTS/STAGE/RUN with
-#   run.json               the run document, with the environment variable of the program added
-#   program.log            the output of the program
-#   *.jxl                  the bitstreams of a saving run
-#   conditions.txt         the output of orin_conditions.sh before and after a timed or a
-#                          real-time run
-#   tegrastats.log         the log of tegrastats next to a timed run; that of a real-time run
-#                          is part of its run document
-# It appears there only when it is complete, and is then never repeated: to continue after an
-# interruption, start the same stages again. Its bitstreams can be deleted once they are
-# copied elsewhere, as long as the directory stays.
+#   run.json         the run document
+#   program.log      the output of the program
+#   *.jxl            the bitstreams of a saving run
+#   conditions.txt   the output of orin_conditions.sh before and after a timed or real-time run
+#   tegrastats.log   next to a timed run; that of a real-time run is in its run document
 #
-# A run that failed, or whose measurement conditions were violated, ends the program and is
-# kept in RESULTS/rejected with the reason. If the disk is too full for the next bitstreams,
-# the program ends with status 3.
-#
-# RESULTS also keeps the manifest and the checksums of the programs that its runs come from; it
-# takes no runs of others. The run documents must have the stamp of the build that BUILDS names.
-#
-# The program changes no setting of the machine. RESULTS/.lock is locked while it runs.
+# To continue after an interruption, start the same stages again. Failed and disturbed runs are kept
+# in RESULTS/rejected with the reason. Exit status 3 means that the disk is too full: copy the
+# bitstreams of complete runs elsewhere and delete them, but not their directories.
 
 set -euo pipefail
 shopt -s inherit_errexit

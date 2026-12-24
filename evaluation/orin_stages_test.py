@@ -89,6 +89,9 @@ RUN_ORIN_STAGES = pathlib.Path(sys.argv.pop(1)).resolve()
 class OrinStagesTest(unittest.TestCase):
 
     def setUp(self) -> None:
+        self._start_afresh()
+
+    def _start_afresh(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = pathlib.Path(temporary.name)
@@ -182,7 +185,7 @@ class OrinStagesTest(unittest.TestCase):
                 ("gjxl_effort=2_heap=kept", f"{name}={value}\n", f'{{"{name}": "{value}"}}'),
                 ("gjxl_effort=2_heap=default", "", "{}"), ("cujpegxl", "", "{}")):
             with self.subTest(run), mock.patch.dict(os.environ, inherited):
-                self.setUp()
+                self._start_afresh()
                 [run_name] = self._keep_runs("round_1", 1, run)
                 self.assertEqual(self._run("round_1").returncode, 0)
                 self.assertEqual((self.state / "heap").read_text(), variables)
