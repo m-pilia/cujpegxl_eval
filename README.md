@@ -5,6 +5,7 @@ Tooling for the evaluation of [cujpegxl](https://github.com/m-pilia/cujpegxl), a
 | Path | Content |
 |---|---|
 | `evaluation/` | Datasets, inputs, runs, scores and comparison; the settings are in `run_configuration.py` |
+| `analysis/` | Tables and figures from the results of all machines |
 | `real_time/` | Real-time replay for the Jetson |
 | `patches/` | Changes to cujpegxl for the build and the [ablation](doc/ablation.md) |
 | `tools/` | Jetson build and build stamp |
@@ -79,6 +80,17 @@ python3 evaluation/compare_machines.py --machine jetson_jp62 --inputs $INPUTS \
 ```
 
 If this lists stages, run and score them on that machine.
+
+### 6. Write the tables and figures
+
+```sh
+bazelisk run --config=gtx1080ti //analysis:analyze_results -- \
+    --inputs $INPUTS --datasets-root $DATASETS --gtx1080ti $GTX1080TI_RESULTS $GTX1080TI_SCORES \
+    --rtx5060 $RTX5060_RESULTS $RTX5060_SCORES --jetson-jp62 $JETSON_RESULTS $JETSON_SCORES \
+    --output $OUTPUT
+```
+
+See [what is written](doc/analysis.md).
 
 ## Tests
 

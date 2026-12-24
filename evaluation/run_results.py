@@ -46,7 +46,7 @@ class RunDisturbed(RunRejected):
 class RunDocument:
     host: str
     build_stamp: dict[str, str]
-    # One per bitstream of a saving run; a single one of a timed run.
+    # One per bitstream of a saving run; a single one of a timed or real-time run.
     rows: list[dict]
 
     @property
@@ -84,7 +84,13 @@ def read_run(directory: pathlib.Path, run: benchmark_runs.Run, stage: experiment
         raise RunRejected("the program had other environment variables")
     arguments = [argument for argument in metadata["command"][1:]
                  if not argument.startswith(_LOCATION_OPTIONS)]
-    if arguments != [*run.options, *(file.path for file in run.files)]:
+    rows = document["rows"]
+    options = run.options
+    if stage.kind is experiment_stages.Kind.REAL_TIME:
+        [row] = rows
+        options = [option.replace(f"={benchmark_runs.CHOSEN_PIPELINE_DEPTH}",
+                                  f"={row['pipeline_depth']}") for option in options]
+    if arguments != [*options, *(file.path for file in run.files)]:
         raise RunRejected("the run document has another command")
     if ([file["sha256"] for file in metadata["dataset"]["files"]]
             != [file.sha256 for file in run.files]):
@@ -93,17 +99,22 @@ def read_run(directory: pathlib.Path, run: benchmark_runs.Run, stage: experiment
     gpu = metadata.get("gpu", {}).get("name", rc.GPU_NAMES[machine])
     if gpu != rc.GPU_NAMES[machine]:
         raise RunRejected(f"the run is from a machine with the GPU {gpu}")
-    rows = document["rows"]
     if stage.kind is experiment_stages.Kind.TIMED:
         [row] = rows
         inputs = [encode["input"] for encode in row["encodes"]]
         passes, rest = divmod(len(inputs), len(run.files))
         if not passes or rest or inputs != list(range(len(run.files))) * passes:
             raise RunRejected("the timed encodes are not whole passes over the frames")
-    elif ([row["input"] for row in rows]
+    elif (stage.kind is not experiment_stages.Kind.REAL_TIME
+          and [row["input"] for row in rows]
           != list(range(0, len(run.files), run.frames_per_bitstream))):
         raise RunRejected("the run document does not list one bitstream for every frame")
     return RunDocument(metadata["host"], stamp, rows)
+
+
+def missing_runs(results: pathlib.Path, name: str, stage: experiment_stages.Stage) -> list[str]:
+    return [run.name for run in stage.runs
+            if not (results / name / run.name / RUN_DOCUMENT).exists()]
 
 
 def read_stage(results: pathlib.Path, name: str, stage: experiment_stages.Stage,
@@ -112,8 +123,7 @@ def read_stage(results: pathlib.Path, name: str, stage: experiment_stages.Stage,
 
     ResultsError if runs are missing, RunRejected if one is not as the stage says.
     """
-    missing = [run.name for run in stage.runs
-               if not (results / name / run.name / RUN_DOCUMENT).exists()]
+    missing = missing_runs(results, name, stage)
     if missing:
         raise ResultsError(f"{results} lacks {len(missing)} of {len(stage.runs)} runs of {name}, "
                            f"the first is {missing[0]}")

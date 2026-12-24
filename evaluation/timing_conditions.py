@@ -199,7 +199,7 @@ def read_gpu_log(path: pathlib.Path, columns: Sequence[str]) -> list[dict[str, s
     return [dict(zip(columns, line)) for line in lines]
 
 
-def _number(value: str) -> float | None:
+def logged_number(value: str) -> float | None:
     """The number in "2692 MHz"; None for "[N/A]", which nvidia-smi sometimes has under WSL2."""
     number = value.partition(" ")[0]
     return float(number) if number.replace(".", "", 1).isdigit() else None
@@ -211,11 +211,11 @@ def locked_clocks(samples: Sequence[Mapping[str, str]], lock: rc.ClockLock
 
     ClockNotLocked if one is not as with the lock, RunDisturbed if the samples do not show it.
     """
-    in_use = [sample for sample in samples if _number(sample[rc.NVENC_UTILIZATION])]
+    in_use = [sample for sample in samples if logged_number(sample[rc.NVENC_UTILIZATION])]
     ranges = {}
     for column, expected in lock.logged_mhz.items():
         clocks = [clock for sample in in_use[lock.ignored_samples:]
-                  if (clock := _number(sample[column])) is not None]
+                  if (clock := logged_number(sample[column])) is not None]
         if len(clocks) < lock.min_samples:
             raise RunDisturbed(f"nvidia-smi logged {column} only {len(clocks)} times while NVENC "
                                f"ran, not {lock.min_samples} times")

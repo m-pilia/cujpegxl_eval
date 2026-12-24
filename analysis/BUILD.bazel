@@ -1,0 +1,106 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("@cujpegxl_pip//:requirements.bzl", "requirement")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "analyze_results_lib",
+    srcs = [
+        "analyze_results.py",
+        "compression.py",
+        "conditions.py",
+        "evaluation_results.py",
+        "figures.py",
+        "names.py",
+        "real_time.py",
+        "speed.py",
+        "tables.py",
+    ],
+    data = ["ablation_operations.json"],
+    imports = ["."],
+    deps = [
+        ":intervals",
+        ":tegrastats",
+        "//evaluation:benchmark_runs",
+        "//evaluation:compare_machines",
+        "//evaluation:experiment_stages",
+        "//evaluation:prepared_inputs",
+        "//evaluation:run_configuration",
+        "//evaluation:run_results",
+        "//evaluation:scoring",
+        "//evaluation:timing_conditions",
+        "@cujpegxl//tools/quality_benchmark:bd_rate",
+        "@cujpegxl//tools/quality_benchmark:rd_curves",
+        requirement("matplotlib"),
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)
+
+py_binary(
+    name = "analyze_results",
+    srcs = ["analyze_results.py"],
+    deps = [":analyze_results_lib"],
+)
+
+py_library(
+    name = "intervals",
+    srcs = ["intervals.py"],
+    imports = ["."],
+    deps = [
+        "@cujpegxl//tools/quality_benchmark:bd_rate",
+        requirement("numpy"),
+        requirement("scipy"),
+    ],
+)
+
+py_test(
+    name = "intervals_test",
+    size = "small",
+    srcs = ["intervals_test.py"],
+    deps = [
+        ":intervals",
+        requirement("numpy"),
+    ],
+)
+
+py_library(
+    name = "tegrastats",
+    srcs = ["tegrastats.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "tegrastats_test",
+    size = "small",
+    srcs = ["tegrastats_test.py"],
+    deps = [":tegrastats"],
+)
+
+py_library(
+    name = "testing_evaluation",
+    testonly = True,
+    srcs = ["testing_evaluation.py"],
+    imports = ["."],
+    deps = [
+        "//evaluation:benchmark_runs",
+        "//evaluation:experiment_stages",
+        "//evaluation:prepared_inputs",
+        "//evaluation:run_configuration",
+        "//evaluation:timing_conditions",
+        requirement("pillow"),
+    ],
+)
+
+py_test(
+    name = "analyze_results_test",
+    size = "medium",
+    srcs = ["analyze_results_test.py"],
+    deps = [
+        ":analyze_results_lib",
+        ":testing_evaluation",
+        "//evaluation:run_configuration",
+        "//evaluation:testing_inputs",
+    ],
+)

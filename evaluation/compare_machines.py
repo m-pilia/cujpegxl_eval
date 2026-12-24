@@ -45,7 +45,7 @@ class _File:
 
 
 @dataclasses.dataclass(frozen=True)
-class _Machine:
+class Machine:
     name: str
     inputs: pathlib.Path
     results: pathlib.Path
@@ -77,7 +77,7 @@ def _require_same_commit(documents: Iterable[run_results.RunDocument]) -> None:
         raise ResultsError(f"the files are from several commits of cujpegxl: {', '.join(commits)}")
 
 
-def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
+def _compare_timed_sizes(machine: Machine, reference: Machine) -> list[dict]:
     reference_documents = reference.documents(_TIMED_FRAMES_STAGE)
 
     def file_setting(run: benchmark_runs.Run) -> tuple:
@@ -106,7 +106,7 @@ def _compare_timed_sizes(machine: _Machine, reference: _Machine) -> list[dict]:
             for (codec, effort), files_of_effort in sorted(differences.items())]
 
 
-def _compare_ssimulacra2(machine: _Machine, reference: _Machine) -> list[dict]:
+def _compare_ssimulacra2(machine: Machine, reference: Machine) -> list[dict]:
     files = machine.scored_files("comparison")
     reference_files = reference.scored_files(_TIMED_FRAMES_STAGE)
     return [{"codec": run.encoder.codec, "effort": run.encoder.settings["effort"],
@@ -115,7 +115,7 @@ def _compare_ssimulacra2(machine: _Machine, reference: _Machine) -> list[dict]:
             for run in machine.stage("comparison").runs]
 
 
-def _compare_cujpegxl(machine: _Machine, reference: _Machine, stage_name: str) -> dict:
+def _compare_cujpegxl(machine: Machine, reference: Machine, stage_name: str) -> dict:
     files = machine.scored_files(stage_name)
     reference_files = reference.scored_files(stage_name)
     pairs = [pair for name in files
@@ -126,7 +126,7 @@ def _compare_cujpegxl(machine: _Machine, reference: _Machine, stage_name: str) -
                                     for file, other in pairs)}
 
 
-def compare(machine: _Machine, reference: _Machine) -> dict:
+def compare(machine: Machine, reference: Machine) -> dict:
     sizes = _compare_timed_sizes(machine, reference)
     ssimulacra2 = _compare_ssimulacra2(machine, reference) if machine.name == rc.ORIN else []
     different_codecs = {row["codec"] for row in ssimulacra2
@@ -163,8 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("the comparison of the Orin needs --scores and --rtx5060-scores")
     try:
         differences = compare(
-            _Machine(args.machine, args.inputs, args.results, args.scores),
-            _Machine(rc.RTX_5060, args.inputs, args.rtx5060_results, args.rtx5060_scores))
+            Machine(args.machine, args.inputs, args.results, args.scores),
+            Machine(rc.RTX_5060, args.inputs, args.rtx5060_results, args.rtx5060_scores))
     except (OSError, ValueError, ResultsError, RunRejected) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

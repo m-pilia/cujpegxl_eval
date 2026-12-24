@@ -4,6 +4,8 @@
 load("@cujpegxl_pip//:requirements.bzl", "requirement")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
+package(default_visibility = ["//analysis:__pkg__"])
+
 py_library(
     name = "run_configuration",
     srcs = ["run_configuration.py"],
