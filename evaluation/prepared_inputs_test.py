@@ -21,7 +21,8 @@ class LoadFramesTest(unittest.TestCase):
 
     def _write(self, *rows: dict) -> None:
         (self.inputs / "item").mkdir()
-        (self.inputs / "item" / prepared_inputs.MANIFEST).write_text(json.dumps({"rows": rows}))
+        (self.inputs / "item" / prepared_inputs.MANIFEST).write_text(json.dumps(
+            {"metadata": {"settings": {"dataset": "videos", "frames": [0, 2]}}, "rows": rows}))
 
     @staticmethod
     def _nv12_row(name: str, sample_range: str) -> dict:
@@ -48,6 +49,19 @@ class LoadFramesTest(unittest.TestCase):
         self._write(self._nv12_row("a.nv12", "limited"))
         with self.assertRaisesRegex(ValueError, "no rgb files"):
             prepared_inputs.load_frames(self.inputs, "item", "rgb")
+
+    def test_splits_videos_into_their_sequences(self) -> None:
+        names = ["b_f1_f0_native.nv12", "b_f1_f1_native.nv12", "a_f0_native.nv12",
+                 "a_f1_native.nv12"]
+        self._write(*(self._nv12_row(name, "limited") for name in names))
+        frames = prepared_inputs.load_frames(self.inputs, "item", "nv12")
+        self.assertEqual((frames.dataset, frames.sequence_frames), ("videos", (0, 2)))
+        sequences = prepared_inputs.video_sequences(frames)
+        self.assertEqual({name: [file.path for file in sequence.files]
+                          for name, sequence in sequences.items()},
+                         {"b_f1": [f"item/{name}" for name in names[:2]],
+                          "a": [f"item/{name}" for name in names[2:]]})
+        self.assertEqual(sequences["a"].colour, frames.colour)
 
 
 if __name__ == "__main__":

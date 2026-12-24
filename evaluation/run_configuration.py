@@ -18,6 +18,13 @@ GTX_1080_TI = "gtx1080ti"
 RTX_5060 = "rtx5060"
 ORIN = "jetson_jp62"
 
+# As the driver of each machine reports it.
+GPU_NAMES = {
+    GTX_1080_TI: "NVIDIA GeForce GTX 1080 Ti",
+    RTX_5060: "NVIDIA GeForce RTX 5060 Laptop GPU",
+    ORIN: "Orin",
+}
+
 
 # Data.
 
@@ -111,6 +118,8 @@ RGB_INPUT_EFFORTS = {"libjxl": (7,), "gjxl": (1, 7)}
 NVJPEG_HUFFMAN = "optimized"
 TIMED_NVJPEG_HUFFMAN = ("optimized", "default")
 
+# The GTX 1080 Ti has no AV1 encoder, and the Orin Nano has no NVENC.
+NVENC_MACHINES = (RTX_5060,)
 NVENC_PRESETS = (1, 4, 7)
 NVENC_MODES = ("intra", "inter")
 # Compression only, with the ladder of constant QP without adaptive quantization.
@@ -167,6 +176,19 @@ ORIN_POWER_MODE = "15W"
 ORIN_CPU_CLOCK_KHZ = 1510400
 ORIN_GPU_CLOCK_HZ = 624750000
 
+# On the machines without locked clocks, programs that belong to the system run next to the
+# timed runs, and on the GTX 1080 Ti also the desktop, which it displays. Other programs than
+# those of a timed run may use this share of the CPU time of all cores on average over the run
+# and before it, and this utilization of the GPU, in percent, before and after it. The CPU
+# share is below one hardware thread of 16. An idle desktop and the work of the kernel for a
+# short run reach up to 4% together.
+MAX_OTHER_PROGRAMS_CPU_SHARE = 0.05
+MAX_IDLE_GPU_UTILIZATION = 5
+
+# Of the clock that times the encodes, against one that the kernel does not adjust. Following
+# a time server changes the rate by at most 0.05%.
+MAX_CLOCK_RATE_ERROR = 0.001
+
 
 # Ablation: builds of cujpegxl in which one simplification is replaced by its exact
 # counterpart, and what the counterpart is.
@@ -184,8 +206,10 @@ ABLATION_VARIANTS = {
 }
 
 
-# Whether an encoder writes practically the same files on two machines: the largest mean
-# absolute differences that count as the same.
+# The codecs whose compression on a machine is taken from the RTX 5060's files, as long as
+# they write practically the same files on both: the largest mean absolute differences that
+# count as the same.
+CODECS_WITH_FILES_OF_RTX_5060 = {ORIN: ("libjxl", "gjxl"), GTX_1080_TI: ("libjxl",)}
 MAX_FILE_SIZE_DIFFERENCE = 0.005
 MAX_SSIMULACRA2_DIFFERENCE = 0.1
 # The files that are also scored for this comparison.

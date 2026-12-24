@@ -44,6 +44,8 @@ class BenchmarkRunsTest(unittest.TestCase):
         # cujpegxl at 4 depths, nvJPEG with 2 kinds of tables, nvJPEG2000, and 7 efforts each
         # of libjxl and gjxl; 4 rate settings; 2 resolutions.
         self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2)
+        # NVENC with 2 codecs, 3 presets and 2 modes.
+        self.assertEqual(len(self._timed(rc.RTX_5060)), (4 + 2 + 1 + 7 + 7 + 2 * 3 * 2) * 4 * 2)
 
     def test_timed_options_of_each_codec(self) -> None:
         runs = self._timed(rc.GTX_1080_TI)
@@ -65,6 +67,39 @@ class BenchmarkRunsTest(unittest.TestCase):
     def test_gjxl_has_one_untimed_pass_on_the_orin(self) -> None:
         run = self._timed(rc.ORIN)["gjxl_effort=1_distance=4.0_3840x2160"]
         self.assertEqual(run.options[-2:], ("--warmup=3", "--iterations=3"))
+
+    def test_timed_options_of_nvenc(self) -> None:
+        runs = self._timed(rc.RTX_5060)
+        intra = runs["nvenc-hevc_preset=4_mode=intra_qp=19_1920x1080"]
+        self.assertEqual(intra.options[3:], ("--preset=4", "--mode=intra", "--qp=19",
+                                             "--min-warmup-seconds=10", "--min-seconds=20"))
+        self.assertEqual(intra.frames.input_name, "uvg_f_1080p")
+        inter = runs["nvenc-av1_preset=1_mode=inter_qp=39_3840x2160"]
+        self.assertEqual(inter.options[3:], ("--preset=1", "--mode=inter", "--qp=39",
+                                             "--sequence-frames=120", "--sequence-warmup=30",
+                                             "--min-warmup-seconds=10"))
+        self.assertEqual(inter.frames.input_name, "uvg_v_2160p")
+
+    def test_videos_have_one_curve_per_encoder_and_sequence(self) -> None:
+        frames = prepared_inputs.load_frames(self.inputs, "uvg_v_2160p", "nv12")
+        encoder = Encoder("nvenc-av1", {"preset": 7, "mode": "intra", "spatial-aq": True})
+        runs = benchmark_runs.video_runs(encoder, frames)
+        self.assertEqual({run.curve for run in runs},
+                         {"nvenc-av1_preset=7_mode=intra_spatial-aq_x",
+                          "nvenc-av1_preset=7_mode=intra_spatial-aq_y"})
+        self.assertEqual(len(runs), 2 * len(rc.LADDERS["nvenc-av1"].settings))
+        self.assertIn("--spatial-aq", runs[0].options)
+        self.assertEqual([file.path for file in runs[0].files],
+                         ["uvg_v_2160p/x_f0.nv12", "uvg_v_2160p/x_f1.nv12",
+                          "uvg_v_2160p/x_f2.nv12"])
+
+    def test_an_inter_run_writes_one_bitstream_per_sequence(self) -> None:
+        frames = prepared_inputs.load_frames(self.inputs, "uvg_v_2160p", "nv12")
+        bitstream_frames = {
+            mode: benchmark_runs.video_runs(Encoder("nvenc-hevc", {"preset": 1, "mode": mode}),
+                                            frames)[0].frames_per_bitstream
+            for mode in ("intra", "inter")}
+        self.assertEqual(bitstream_frames, {"intra": 1, "inter": 3})
 
     def test_rounds_have_the_same_runs_in_different_but_fixed_orders(self) -> None:
         runs = list(self._timed(rc.ORIN).values())

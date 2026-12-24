@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 
+import experiment_stages
 import run_configuration as rc
 import testing_inputs
 import write_orin_manifest
@@ -41,7 +42,7 @@ build=$(basename "$(dirname "$0")")
 if [[ -f $STATE/stamp ]]; then
     cat "$STATE/stamp"
 else
-    echo '"STABLE_CUJPEGXL_COMMIT": "ab"'
+    echo '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"'
     [[ $build == production ]] || echo "\\"STABLE_CUJPEGXL_VARIANT\\": \\"$build\\""
 fi > "$output"
 """
@@ -81,7 +82,7 @@ class OrinStagesTest(unittest.TestCase):
         self._write_program("scripts/orin_conditions.sh", CONDITIONS)
         self._write_program("bin/tegrastats", TEGRASTATS)
         self._write_program("bin/df", DF)
-        for build in (write_orin_manifest.PRODUCTION, "A6b"):
+        for build in (experiment_stages.PRODUCTION, "A6b"):
             for name in ("encode_bench", "rgb_bench"):
                 self._write_program(f"builds/{build}/{name}", PROGRAM)
 
@@ -221,10 +222,10 @@ class OrinStagesTest(unittest.TestCase):
 
     def test_rejects_a_program_with_the_stamp_of_another_build_or_none(self) -> None:
         for stage, stamp, message in (
-                ("ablation_A6b", '"STABLE_CUJPEGXL_COMMIT": "ab"', "production, not of A6b"),
-                ("clic", '"STABLE_CUJPEGXL_COMMIT": "ab"\n"STABLE_CUJPEGXL_VARIANT": "A6b"',
+                ("ablation_A6b", '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"', "production, not of A6b"),
+                ("clic", '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"\n"STABLE_CUJPEGXL_VARIANT": "A6b"',
                  "A6b, not of production"),
-                ("uvg_f", '"stamp": null', "no build stamp")):
+                ("uvg_f", '"STABLE_CUJPEGXL_COMMIT": "ab"', "no build stamp of cujpegxl_eval")):
             with self.subTest(stage):
                 self._set_state("stamp", stamp)
                 self.assertEqual(self._run(stage).returncode, 1)

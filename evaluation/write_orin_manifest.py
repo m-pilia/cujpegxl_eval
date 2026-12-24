@@ -3,16 +3,7 @@
 
 """Write the manifest of the Orin's runs, which run_orin_stages.sh executes there.
 
-The runs are grouped into stages:
-
-  clic, jpeg_ai        cujpegxl's files of the still images
-  uvg_f                cujpegxl's files of the timed frames
-  comparison           files of the timed frames that show whether libjxl and gjxl write
-                       practically the same files on the Orin as elsewhere
-  round_1, round_2...  the timed runs, in shuffled order
-  ablation_VARIANT     the files of a modified cujpegxl
-  CODEC_eEFFORT        all files of the timed frames of libjxl or gjxl at an effort, needed
-                       only for the efforts that fail the comparison
+The runs are grouped into the stages that experiment_stages.py describes.
 
 STAGE.tsv has one run per line, with tab-separated fields: "timed" or "saving", the name of
 the run, the build, the program and its arguments, with file names relative to the directory
@@ -26,56 +17,19 @@ This program uses the standard library only, so that it also works without Bazel
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import pathlib
 import sys
 
-import benchmark_runs
-import prepared_inputs
+import experiment_stages
 import run_configuration as rc
-from benchmark_runs import Encoder
-
-PRODUCTION = "production"
-
-
-@dataclasses.dataclass(frozen=True)
-class Stage:
-    kind: str
-    runs: list[benchmark_runs.Run]
-    build: str = PRODUCTION
-
-
-def stages(inputs_dir: pathlib.Path) -> dict[str, Stage]:
-    def saving(encoder: Encoder, input_name: str, build: str = PRODUCTION) -> Stage:
-        frames = prepared_inputs.load_frames(inputs_dir, input_name, encoder.frame_format)
-        return Stage("saving", benchmark_runs.saving_runs(
-            encoder, rc.LADDERS[encoder.codec].settings, frames), build)
-
-    cujpegxl = Encoder("cujpegxl")
-    timed_frames = "uvg_f_2160p"
-    rgb = prepared_inputs.load_frames(inputs_dir, timed_frames, "rgb")
-    comparison = [run for codec in ("libjxl", "gjxl") for effort in rc.SCORED_COMPARISON_EFFORTS
-                  for run in benchmark_runs.saving_runs(
-                      Encoder(codec, {"effort": effort}), (rc.SCORED_COMPARISON_DISTANCE,), rgb)]
-    rounds = benchmark_runs.shuffled_rounds(benchmark_runs.timed_runs(rc.ORIN, inputs_dir))
-    return {
-        "clic": saving(cujpegxl, "clic"),
-        "jpeg_ai": saving(cujpegxl, "jpeg_ai"),
-        "uvg_f": saving(cujpegxl, timed_frames),
-        "comparison": Stage("saving", comparison),
-        **{f"round_{number}": Stage("timed", runs) for number, runs in enumerate(rounds, 1)},
-        **{f"ablation_{variant}": saving(cujpegxl, "clic", variant)
-           for variant in rc.ABLATION_VARIANTS},
-        **{f"{codec}_e{effort}": saving(Encoder(codec, {"effort": effort}), timed_frames)
-           for codec in ("libjxl", "gjxl") for effort in rc.TIMED_FRAME_EFFORTS},
-    }
 
 
 def write(inputs_dir: pathlib.Path, out_dir: pathlib.Path) -> None:
-    all_stages = stages(inputs_dir)
+    all_stages = {name: load() for name, load
+                  in experiment_stages.stages(rc.ORIN, inputs_dir).items()}
     out_dir.mkdir(parents=True)
     for name, stage in all_stages.items():
-        lines = ["\t".join([stage.kind, run.name, stage.build, run.program, *run.options,
+        lines = ["\t".join([stage.kind.value, run.name, stage.build, run.program, *run.options,
                             *(file.path for file in run.files)]) for run in stage.runs]
         checksums = {file.path: file.sha256 for run in stage.runs for file in run.files}
         (out_dir / f"{name}.tsv").write_text("".join(f"{line}\n" for line in lines))

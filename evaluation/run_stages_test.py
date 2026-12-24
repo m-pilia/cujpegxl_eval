@@ -1,0 +1,332 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Runs stages with stand-ins for the benchmark programs, nvidia-smi and the CPU load."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import io
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import experiment_stages
+import run_configuration as rc
+import run_results
+import run_stages
+import testing_inputs
+import testing_programs
+import timing_conditions
+from programs import Programs
+from run_results import ResultsError, RunDisturbed, RunRejected
+
+_IDLE_CPU = "cpu 0 0 0 1000 0 0 0 0 0 0\n"
+_BUSY_CPU = "cpu 900 0 0 1100 0 0 0 0 0 0\n"
+
+
+class StagesTest(unittest.TestCase):
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name).resolve()
+        self.inputs = self.root / "inputs"
+        self.tools = self.root / "tools"
+        self.results = self.root / "results"
+        testing_inputs.write_inputs(self.inputs)
+        self._use_machine(rc.RTX_5060)
+        path = mock.patch.dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}")
+        path.start()
+        self.addCleanup(path.stop)
+
+    def _use_machine(self, machine: str) -> None:
+        testing_programs.write_tools(self.tools, machine)
+        testing_programs.write_nvidia_smi(self.root / "bin", machine)
+
+    def _set_hook(self, code: str) -> None:
+        (self.tools / "hook.py").write_text(code)
+
+    def _arguments(self, *stages: str) -> list[str]:
+        return [f"--inputs={self.inputs}", f"--tools={self.tools}", f"--results={self.results}",
+                f"--datasets-root={self.root / 'datasets'}", *stages]
+
+    def _run(self, *stages: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = run_stages.main(self._arguments(*stages))
+        return status, output.getvalue()
+
+    def _complete(self, stage: str) -> set[str]:
+        return {path.name for path in (self.results / stage).glob("*")}
+
+    def _names(self, stage: str, machine: str = rc.RTX_5060) -> set[str]:
+        return {run.name for run in experiment_stages.stages(machine, self.inputs)[stage]().runs}
+
+    def _rejected_reasons(self) -> list[str]:
+        return [path.read_text() for path in self.results.glob("rejected/**/reason.txt")]
+
+
+class SavingStagesTest(StagesTest):
+
+    def test_a_stage_leaves_document_and_bitstreams_of_every_run(self) -> None:
+        self._use_machine(rc.GTX_1080_TI)
+        status, output = self._run("libjxl_e1")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self._complete("libjxl_e1"), self._names("libjxl_e1", rc.GTX_1080_TI))
+        self.assertEqual({path.name for path in
+                          (self.results / "libjxl_e1/libjxl_effort=1_distance=1.0_3840x2160"
+                           ).iterdir()}, {"run.json", "0.bitstream", "1.bitstream", "2.bitstream"})
+
+    def test_complete_runs_are_not_repeated(self) -> None:
+        self._run("clic_rgb")
+        [missing, *kept] = sorted((self.results / "clic_rgb").iterdir())
+        times = {path: path.stat().st_mtime_ns for path in kept}
+        missing.rename(self.root / "elsewhere")
+        self.assertEqual(self._run("clic_rgb")[0], 0)
+        self.assertTrue(missing.exists())
+        self.assertEqual({path: path.stat().st_mtime_ns for path in kept}, times)
+
+    def test_a_failed_program_ends_the_stage_and_is_kept_with_its_output(self) -> None:
+        self._set_hook("if options['codec'] == 'gjxl': sys.exit('no memory')")
+        status, output = self._run("clic_rgb")
+        self.assertEqual(status, 1)
+        self.assertIn("status 1", output)
+        [log] = self.results.glob("rejected/clic_rgb/*/program.log")
+        self.assertEqual(log.read_text(), "no memory\n")
+        self.assertFalse([name for name in self._complete("clic_rgb") if name.startswith("gjxl")])
+
+    def test_runs_that_are_not_as_expected_are_rejected(self) -> None:
+        for reason, hook in (
+                ("has no build stamp", "stamp = None"),
+                ("has no build stamp of cujpegxl_eval",
+                 "del stamp['STABLE_CUJPEGXL_EVAL_COMMIT']"),
+                ("is a build of A6b", "stamp['STABLE_CUJPEGXL_VARIANT'] = 'A6b'"),
+                ("a machine with the GPU", "gpu = 'Orin'"),
+                ("has another command", "sys.argv.insert(1, '--distance=9.0')"),
+                ("the frames are not those",
+                 "pathlib.Path(inputs[0]).write_text('changed')"),
+                ("one bitstream for every frame", "options['mode'] = 'inter'")):
+            with self.subTest(reason):
+                self.setUp()
+                self._set_hook(hook)
+                status, output = self._run("clic_rgb")
+                self.assertEqual(status, 1)
+                self.assertIn(reason, output)
+                self.assertIn(reason, self._rejected_reasons()[0])
+
+    def test_another_program_input_or_setting_is_refused_on_resume(self) -> None:
+        def change_program() -> None:
+            (self.tools / "benchmark/rgb_bench.runfiles/library.so").write_text("other")
+
+        def change_input() -> None:
+            for name in ("a", "b", "c"):
+                (self.inputs / "clic" / f"{name}.original-rgb").write_text("other")
+            manifest = self.inputs / "clic" / "manifest.json"
+            manifest.write_text(manifest.read_text().replace('"sha256": "', '"sha256": "0'))
+
+        def remove_setting() -> None:
+            ladder = dataclasses.replace(rc.LADDERS["gjxl"], lowest=9.0)
+            patch = mock.patch.dict(rc.LADDERS, gjxl=ladder)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        for reason, change in (("another program rgb bench", change_program),
+                               ("the frames are not those", change_input),
+                               ("is not part of the stage", remove_setting)):
+            with self.subTest(reason):
+                self.setUp()
+                self.assertEqual(self._run("clic_rgb")[0], 0)
+                change()
+                status, output = self._run("clic_rgb")
+                self.assertEqual(status, 1)
+                self.assertIn(reason, output)
+
+    def test_a_full_disk_has_its_own_status(self) -> None:
+        with mock.patch("shutil.disk_usage", return_value=mock.Mock(free=10**9)):
+            self.assertEqual(self._run("clic_rgb")[0], 3)
+        self.assertFalse(self._complete("clic_rgb"))
+        self.assertEqual(self._run("clic_rgb")[0], 0)
+
+    def test_a_killed_driver_leaves_no_incomplete_result_and_can_continue(self) -> None:
+        started = self.root / "started"
+        self._set_hook(f"import os, time\npathlib.Path({str(started)!r}).write_text(str("
+                       "os.getpid()))\ntime.sleep(60)")
+        driver = subprocess.Popen(
+            [sys.executable, "-c", f"import sys; sys.path[:] = {sys.path!r}; import run_stages; "
+             "run_stages.main(sys.argv[1:])", *self._arguments("clic_rgb")],
+            stdout=subprocess.DEVNULL)
+        while not started.exists() or not started.read_text():
+            self.assertIsNone(driver.poll())
+            time.sleep(0.01)
+        driver.kill()
+        driver.wait()
+        self.assertFalse(self._complete("clic_rgb"))
+
+        # The program goes on without the driver, and could disturb the runs of another one.
+        self.assertIn("another program is writing", self._run("clic_rgb")[1])
+
+        for process in pathlib.Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError):
+                if str(self.tools).encode() in (process / "cmdline").read_bytes():
+                    os.kill(int(process.name), signal.SIGKILL)
+        self._set_hook("")
+        deadline = time.monotonic() + 10
+        while self._run("clic_rgb")[0] != 0:
+            self.assertLess(time.monotonic(), deadline)
+        self.assertEqual(self._complete("clic_rgb"), self._names("clic_rgb"))
+
+    def test_an_unknown_machine_or_stage_is_refused(self) -> None:
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self._run("libjxl_e1")
+        testing_programs.write_nvidia_smi(self.root / "bin", rc.ORIN)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self._run("clic_rgb")
+
+
+class ScoringStageTest(StagesTest):
+
+    def test_a_curve_keeps_documents_and_scores_but_no_bitstreams(self) -> None:
+        status, output = self._run("uvg_v")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self._complete("uvg_v"), {
+            run.curve
+            for run in experiment_stages.stages(rc.RTX_5060, self.inputs)["uvg_v"]().runs})
+        files = {str(path.relative_to(self.results / "uvg_v"))
+                 for path in (self.results / "uvg_v").glob("nvenc-av1_preset=1_mode=inter_x/**/*")
+                 if path.is_file()}
+        self.assertEqual(files, {
+            *(f"nvenc-av1_preset=1_mode=inter_x/scores_{number}.json" for number in (1, 2, 3)),
+            *(f"nvenc-av1_preset=1_mode=inter_x/nvenc-av1_preset=1_mode=inter_qp={qp}"
+              "_3840x2160_x/run.json" for qp in rc.LADDERS["nvenc-av1"].settings)})
+        self.assertEqual(self._run("uvg_v")[0], 0)
+
+    def test_scores_that_are_not_as_expected_are_rejected(self) -> None:
+        for hook, reason in (
+                ("rows.pop()", "not one score for each frame"),
+                ("import atexit, os; atexit.register(os._exit, 1)", "ended with status 1"),
+                ('settings["stamp"]["STABLE_CUJPEGXL_COMMIT"] = "other"', "from the commit other"),
+                ('args.matrix = "other"', "another colour description")):
+            with self.subTest(reason):
+                (self.tools / "scoring_hook.py").write_text(hook)
+                status, output = self._run("uvg_v")
+                self.assertEqual(status, 1)
+                self.assertIn(reason, output)
+                self.assertFalse(self._complete("uvg_v"))
+
+
+class TimedStagesTest(StagesTest):
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.proc_stat = self.root / "stat"
+        self.proc_stat.write_text(_IDLE_CPU)
+
+    def _time(self, count: int = 1) -> list[str]:
+        """Run the first runs of a round; returns their names."""
+        stage = experiment_stages.stages(rc.RTX_5060, self.inputs)["round_1"]()
+        stage = dataclasses.replace(stage, runs=stage.runs[:count])
+        with (run_results.ResultsDirectory(self.results) as results,
+              contextlib.redirect_stdout(io.StringIO())):
+            runner = run_stages.StageRunner(rc.RTX_5060, self.inputs, None, Programs(self.tools),
+                                            results, self.proc_stat, idle_timeout_seconds=0)
+            runner.check("round_1", stage)
+            runner.run("round_1", stage)
+        return [run.name for run in stage.runs]
+
+    def _disturb_once(self, code: str) -> None:
+        marker = self.root / "disturbed"
+        self._set_hook(f"if not pathlib.Path({str(marker)!r}).exists():\n"
+                       f"    pathlib.Path({str(marker)!r}).touch()\n    {code}")
+
+    def test_a_run_leaves_document_conditions_and_log(self) -> None:
+        for name in self._time(3):
+            self.assertEqual({path.name for path in (self.results / "round_1" / name).iterdir()},
+                             {"run.json", "conditions.json", "nvidia_smi.csv"})
+
+    def test_a_disturbed_run_is_kept_apart_and_repeated(self) -> None:
+        self._disturb_once(f"pathlib.Path({str(self.proc_stat)!r}).write_text({_BUSY_CPU!r})")
+        [name] = self._time()
+        self.assertEqual(self._complete("round_1"), {name})
+        [reason] = self._rejected_reasons()
+        self.assertIn("other programs used", reason)
+
+    def test_a_run_that_is_always_disturbed_ends_the_stage(self) -> None:
+        for reason, state in (("ended before the program", {"log_samples": 1, "log_ends": True}),
+                              ("logs nothing", {"log_samples": 0, "log_ends": True})):
+            with self.subTest(reason):
+                self.setUp()
+                testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, **state)
+                self._set_hook("import time; time.sleep(0.3)")
+                with self.assertRaisesRegex(RunDisturbed, reason):
+                    self._time()
+                self.assertFalse(self._complete("round_1"))
+                self.assertEqual(len(self._rejected_reasons()), 3)
+
+    def test_a_silent_log_disturbs_a_run(self) -> None:
+        testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, log_samples=1)
+        self._disturb_once("import time; time.sleep(3.2)")
+        self._time()
+        [reason] = self._rejected_reasons()
+        self.assertIn("logged nothing for", reason)
+
+    def test_a_busy_or_unreadable_gpu_prevents_a_run(self) -> None:
+        for utilization in ("50", "[Unknown Error]"):
+            with self.subTest(utilization):
+                testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, utilization)
+                with self.assertRaisesRegex(ResultsError, "another program uses"):
+                    self._time()
+        self.assertFalse(self._complete("round_1"))
+
+    def test_two_drivers_do_not_time_at_once(self) -> None:
+        with timing_conditions.only_timed_runs():
+            with self.assertRaisesRegex(ResultsError, "another program does timed runs"):
+                self._time()
+        self._time()
+
+    def test_files_are_not_saved_next_to_timed_runs(self) -> None:
+        with timing_conditions.only_timed_runs():
+            status, output = self._run("clic_rgb")
+        self.assertEqual(status, 1)
+        self.assertIn("another program does timed runs", output)
+        self.assertFalse(self._complete("clic_rgb"))
+
+    def test_a_failing_query_of_the_gpu_after_a_run_disturbs_it(self) -> None:
+        gpu = self.root / "bin" / "gpu.json"
+        self._disturb_once(f"pathlib.Path({str(gpu)!r}).unlink()")
+        with self.assertRaisesRegex(RunDisturbed, "nvidia-smi ended with status 1"):
+            self._time()
+        [reason] = self._rejected_reasons()
+        self.assertIn("nvidia-smi ended with status 1", reason)
+
+    def test_a_changed_machine_is_refused(self) -> None:
+        self._time(1)
+        with mock.patch("platform.release", return_value="another kernel"):
+            with self.assertRaisesRegex(ResultsError, "another machine state"):
+                self._time(2)
+
+    def test_a_machine_that_changes_during_a_run_disturbs_it(self) -> None:
+        gpu = self.root / "bin" / "gpu.json"
+        self._set_hook(f"gpu_state = pathlib.Path({str(gpu)!r})\n"
+                       "gpu_state.write_text(gpu_state.read_text().replace("
+                       "'\"values\": {', '\"values\": {\"driver_version\": \"2\", '))")
+        with self.assertRaisesRegex(ResultsError, "another machine state"):
+            self._time()
+        [reason] = self._rejected_reasons()
+        self.assertIn("the state of the machine changed", reason)
+
+    def test_incomplete_passes_are_rejected(self) -> None:
+        self._set_hook("encodes.pop()")
+        with self.assertRaisesRegex(RunRejected, "whole passes"):
+            self._time()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -81,8 +81,8 @@ run_program() {
     local status=0 stamped_build
     "$program" "$@" --output="$work/run.json" < /dev/null > "$work/program.log" 2>&1 || status=$?
     ((status == 0)) || reject "the program ended with status $status, see program.log"
-    grep -q '"STABLE_CUJPEGXL_COMMIT": ' "$work/run.json" ||
-        reject "the program has no build stamp"
+    grep -q '"STABLE_CUJPEGXL_EVAL_COMMIT": ' "$work/run.json" ||
+        reject "the program has no build stamp of cujpegxl_eval"
     stamped_build=$(sed -n 's/.*"STABLE_CUJPEGXL_VARIANT": "\(.*\)".*/\1/p' "$work/run.json")
     [[ ${stamped_build:-production} == "$build" ]] ||
         reject "the program is a build of ${stamped_build:-production}, not of $build"

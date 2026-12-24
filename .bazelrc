@@ -38,8 +38,10 @@ build:jetson_jp62 --@rules_cuda//cuda:archs=sm_87
 build:jetson_jp62 --@rules_cuda//cuda:aarch64=aarch64
 build:jetson_jp62 --@rules_cuda//cuda:version=12.6.3
 
-# Records what was built in the tools' run metadata.
+# Records what was built in the tools' run metadata. The programs that run the experiments
+# require the stamp, so it also guarantees optimized programs.
 build:stamp --stamp
+build:stamp --compilation_mode=opt
 build:stamp --workspace_status_command=tools/workspace_status.sh
 
 try-import %workspace%/.bazelrc.user

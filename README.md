@@ -9,7 +9,10 @@ The encoders, the benchmark programs and the quality metrics are those of cujpeg
 | `evaluation/run_configuration.py` | The settings of the experiments: data selections, codecs, rate ladders and timing |
 | `evaluation/fetch_datasets.py` | Downloads the datasets and checks them against `evaluation/datasets.json` |
 | `evaluation/prepare_inputs.py` | Writes the frames that the encoders read |
+| `evaluation/run_stages.py` | Executes the runs on the GTX 1080 Ti and the RTX 5060 |
 | `evaluation/write_orin_manifest.py`, `evaluation/run_orin_stages.sh` | List the runs on the Jetson, and execute them there |
+| `evaluation/score_stages.py` | Scores the files that any of the machines saved |
+| `evaluation/compare_machines.py` | Compares the files that the same encoders write on two machines |
 | `patches/cujpegxl_module.patch` | Makes cujpegxl's tools usable from another Bazel module; it changes no source file |
 | `tools/workspace_status.sh` | The build stamp |
 
@@ -107,9 +110,61 @@ Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a mach
 
 Copying files or logging in during a timed run disturbs it. To copy the results of each round as soon as it ends, start the rounds one by one. `flock $RESULTS/.lock true` waits for the end without using the CPU.
 
+## Runs on the GTX 1080 Ti and the RTX 5060
+
+`run_stages.py` runs the experiments of the machine that it is started on. It needs Python 3.12 or later without any package, `ldd`, `setpriv`, `nvidia-smi`, and the programs built as above, in `$TOOLS`: `bazel-bin/external/cujpegxl+/tools`, or a copy with the `.runfiles` directories. The stages depend on the machine; `evaluation/experiment_stages.py` explains them:
+
+| Machine | Stages |
+|---|---|
+| GTX 1080 Ti | `uvg_f`, `round_1` to `round_5`, and `libjxl_e1` to `libjxl_e7` if the comparison below asks for them |
+| RTX 5060 | `clic`, `jpeg_ai`, `clic_rgb`, `uvg_f`, `uvg_v`, `round_1` to `round_5` |
+
+```sh
+setsid python3 evaluation/run_stages.py --inputs $INPUTS --datasets-root $DATASETS \
+    --tools $TOOLS --results $RESULTS round_1 round_2 < /dev/null >> run.log 2>&1 &
+```
+
+As on the Jetson, a complete result is a directory in `$RESULTS/<stage>`, and after an interruption the same command continues with the first one that is missing. Failed runs are kept in `$RESULTS/rejected` with the reason. The results of one directory all come from the same programs, inputs and settings, and from one machine in the same state; the program compares them with what is already there, and refuses to start if they differ. It also refuses programs without the build stamp of this repository, and programs that would load another nvJPEG than their own. If the disk is nearly full, it stops with status 3.
+
+To stop it, end its process group, whose number is in the first line of the log: `kill -- -NUMBER`. A benchmark program that is still running after its driver was killed keeps `$RESULTS` locked until it ends, because it would disturb the next run.
+
+`uvg_v` handles one encoder and sequence at a time: it encodes the sequence at all rate settings, scores the files, and deletes them. The other stages keep their files.
+
+### Timed runs
+
+Use the machine for nothing else during the rounds; `run_stages.py` and `score_stages.py` start no other stages there until a round ends. The clocks are not locked. Next to every timed run, `nvidia-smi` logs once per second the clocks, the temperature, the power and the reasons for reduced clocks. A run with reduced clocks is valid; its log shows them. A run is rejected, and repeated up to two times, if
+
+- other programs used more than 5% of the CPU time during the run, or use the CPU or the GPU after it;
+- the log of `nvidia-smi` has a gap of more than 3 s or ends early;
+- `nvidia-smi` fails, or the kernel, the driver, the power limit or the CPU frequency settings change;
+- the clock that measures the encodes ran more than 0.1% faster or slower than the hardware clock. The kernel adjusts its rate to follow a time server. Two services that set the time against each other, which can happen under WSL2, distort it by several percent.
+
+Before the first run, the program waits up to 15 minutes until the machine is idle. The kernel, the driver, the power limit and the CPU frequency settings must be the same in all timed runs.
+
+The program does not notice everything. The CPU time of other programs is an average over the whole run, with its start and its untimed part, so it can hide a short load during a short timed pass. While an encoder uses the GPU, `nvidia-smi` cannot tell its load from that of another program, such as the desktop on the same GPU. WSL2 shows neither the programs of Windows nor the clock of the CPU. `nvidia-smi` leaves out some values there, which are then marked in the log, and it reports impossible clocks and power, and a power cap, while the GPU is idle: use only the samples in which the GPU is used.
+
+## Scores and comparison between the machines
+
+`score_stages.py` scores the files of a complete stage with cujpegxl's `quality_benchmark`, which must be built from the same commit of cujpegxl as the encoders. The files can come from another machine: copy the stage with its bitstreams, and name the machine.
+
+```sh
+python3 evaluation/score_stages.py --machine jetson_jp62 --results $JETSON_RESULTS --scores $JETSON_SCORES \
+    --inputs $INPUTS --datasets-root $DATASETS --tools $TOOLS clic jpeg_ai uvg_f comparison
+```
+
+The compression of libjxl on the GTX 1080 Ti, and of libjxl and gjxl on the Jetson, is taken from the files of the RTX 5060. `compare_machines.py` checks that these encoders write practically the same files on both machines. It lists the stages in which a machine must encode the files itself because they differ too much:
+
+```sh
+python3 evaluation/compare_machines.py --machine jetson_jp62 --inputs $INPUTS \
+    --results $JETSON_RESULTS --scores $JETSON_SCORES \
+    --rtx5060-results $RTX5060_RESULTS --rtx5060-scores $RTX5060_SCORES --output jetson.json
+```
+
+It needs all rounds of the machine, `uvg_f` of the RTX 5060 and, for the Jetson, the scored stages `comparison`, `clic` and `jpeg_ai` of the Jetson and `uvg_f`, `clic` and `jpeg_ai` of the RTX 5060.
+
 ## Build stamp
 
-With `--config=stamp`, every run document records in `metadata.build.stamp`:
+With `--config=stamp`, which also implies `-c opt`, every run document records in `metadata.build.stamp`:
 
 | Key | Value |
 |---|---|

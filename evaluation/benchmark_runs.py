@@ -19,12 +19,13 @@ import prepared_inputs
 import run_configuration as rc
 
 _RGB_CODECS = ("libjxl", "gjxl")
+_NVENC_CODECS = ("nvenc-hevc", "nvenc-av1")
 
 
 @dataclasses.dataclass(frozen=True)
 class Encoder:
     codec: str
-    # Options of the benchmark program, besides that of the rate ladder.
+    # Options of the benchmark program, besides that of the rate ladder; True for a flag.
     settings: Mapping[str, object] = dataclasses.field(default_factory=dict)
 
     @property
@@ -35,30 +36,50 @@ class Encoder:
     def frame_format(self) -> str:
         return "rgb" if self.codec in _RGB_CODECS else "nv12"
 
+    @property
+    def ladder(self) -> rc.Ladder:
+        return rc.LADDERS[self.codec]
+
 
 @dataclasses.dataclass(frozen=True)
 class Run:
     # Tells apart the runs on one input.
     name: str
+    encoder: Encoder
+    # Common to the runs of one encoder with different rate settings, on one sequence if the
+    # frames are a video.
+    curve: str
     program: str
     # Without the location of the results.
     options: tuple[str, ...]
-    files: tuple[prepared_inputs.FrameFile, ...]
+    frames: prepared_inputs.Frames
+    # The number of consecutive frames that are encoded into one bitstream.
+    frames_per_bitstream: int = 1
+
+    @property
+    def files(self) -> tuple[prepared_inputs.FrameFile, ...]:
+        return self.frames.files
+
+
+def _name(codec: str, settings: Mapping[str, object]) -> str:
+    return "_".join([codec, *(name if value is True else f"{name}={value}"
+                              for name, value in settings.items())])
 
 
 def _run(encoder: Encoder, rate_setting: float, frames: prepared_inputs.Frames,
          length_options: Sequence[str] = ()) -> Run:
     [(width, height)] = {(file.width, file.height) for file in frames.files}
-    settings = {**encoder.settings, rc.LADDERS[encoder.codec].option: rate_setting}
+    settings = {**encoder.settings, encoder.ladder.option: rate_setting}
     options = [f"--codec={encoder.codec}", f"--dims={width}x{height}",
                f"--dataset={frames.input_name}",
-               *(f"--{name}={value}" for name, value in settings.items())]
-    if encoder.codec == "cujpegxl":
+               *(f"--{name}" if value is True else f"--{name}={value}"
+                 for name, value in settings.items())]
+    if encoder.codec == "cujpegxl" and frames.colour is not None:
         options += [f"--{name}={value}"
                     for name, value in dataclasses.asdict(frames.colour).items()]
-    name = "_".join([encoder.codec, *(f"{name}={value}" for name, value in settings.items()),
-                     f"{width}x{height}"])
-    return Run(name, encoder.program, (*options, *length_options), frames.files)
+    return Run(name=f"{_name(encoder.codec, settings)}_{width}x{height}",
+               encoder=encoder, curve=_name(encoder.codec, encoder.settings),
+               program=encoder.program, options=(*options, *length_options), frames=frames)
 
 
 def saving_runs(encoder: Encoder, rate_settings: Sequence[float],
@@ -71,6 +92,34 @@ def saving_runs(encoder: Encoder, rate_settings: Sequence[float],
             for rate_setting in rate_settings for files in by_size.values()]
 
 
+def video_encoders() -> list[Encoder]:
+    """The encoders that are compared on whole sequences."""
+    return [Encoder("cujpegxl"), Encoder("nvjpeg", {"huffman": rc.NVJPEG_HUFFMAN}),
+            Encoder("nvjpeg2000"),
+            *(encoder for mode in rc.NVENC_MODES for encoder in _nvenc_encoders(mode)),
+            *(Encoder(codec, {"preset": rc.NVENC_SPATIAL_AQ_PRESET,
+                              "mode": rc.NVENC_SPATIAL_AQ_MODE, "spatial-aq": True})
+              for codec in _NVENC_CODECS)]
+
+
+def _nvenc_encoders(mode: str) -> list[Encoder]:
+    return [Encoder(codec, {"preset": preset, "mode": mode})
+            for codec in _NVENC_CODECS for preset in rc.NVENC_PRESETS]
+
+
+def video_runs(encoder: Encoder, frames: prepared_inputs.Frames) -> list[Run]:
+    """Runs that encode every sequence once with each rate setting, to be saved."""
+    is_stream = encoder.settings.get("mode") == "inter"
+    runs = []
+    for name, sequence in prepared_inputs.video_sequences(frames).items():
+        for rate_setting in encoder.ladder.settings:
+            run = _run(encoder, rate_setting, sequence)
+            runs.append(dataclasses.replace(
+                run, name=f"{run.name}_{name}", curve=f"{run.curve}_{name}",
+                frames_per_bitstream=len(sequence.files) if is_stream else 1))
+    return runs
+
+
 def _length_options(length: rc.TimedRun, frame_count: int) -> tuple[str, str]:
     # The programs take no duration of 0; the number of frames is one pass.
     return (f"--min-warmup-seconds={length.untimed_seconds}" if length.untimed_seconds
@@ -79,25 +128,37 @@ def _length_options(length: rc.TimedRun, frame_count: int) -> tuple[str, str]:
             else f"--iterations={frame_count}")
 
 
-def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
-    """The runs of one round: single-frame speed of all codecs but NVENC, and cujpegxl's
-    throughput."""
-    encoders = [
+def _timed_encoders(machine: str) -> list[Encoder]:
+    """The encoders that are timed on single frames."""
+    return [
         *(Encoder("cujpegxl", {"pipeline-depth": depth})
           for depth in (rc.SINGLE_FRAME_PIPELINE_DEPTH, *rc.THROUGHPUT_PIPELINE_DEPTHS)),
         *(Encoder("nvjpeg", {"huffman": huffman}) for huffman in rc.TIMED_NVJPEG_HUFFMAN),
         Encoder("nvjpeg2000"),
         *(Encoder(codec, {"effort": effort})
           for codec in _RGB_CODECS for effort in rc.TIMED_FRAME_EFFORTS),
+        *(_nvenc_encoders("intra") if machine in rc.NVENC_MACHINES else ()),
     ]
+
+
+def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
+    """The runs of one round: single-frame speed of all codecs, and cujpegxl's throughput."""
     runs = []
     for resolution in rc.RESOLUTIONS:
-        for encoder in encoders:
+        for encoder in _timed_encoders(machine):
             frames = prepared_inputs.load_frames(inputs_dir, f"uvg_f_{resolution}",
                                                  encoder.frame_format)
             length = _length_options(rc.timed_run(encoder.codec, machine), len(frames.files))
             runs += [_run(encoder, rate_setting, frames, length)
-                     for rate_setting in rc.LADDERS[encoder.codec].timed_settings]
+                     for rate_setting in encoder.ladder.timed_settings]
+        if machine in rc.NVENC_MACHINES:
+            videos = prepared_inputs.load_frames(inputs_dir, f"uvg_v_{resolution}", "nv12")
+            length = (f"--sequence-frames={rc.VIDEO_FRAMES}",
+                      f"--sequence-warmup={rc.NVENC_INTER_UNTIMED_SEQUENCE_FRAMES}",
+                      f"--min-warmup-seconds={rc.NVENC_INTER_UNTIMED_SECONDS}")
+            runs += [_run(encoder, rate_setting, videos, length)
+                     for encoder in _nvenc_encoders("inter")
+                     for rate_setting in encoder.ladder.timed_settings]
     return runs
 
 
