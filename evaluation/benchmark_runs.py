@@ -1,10 +1,11 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The runs of cujpegxl's benchmark programs that the experiments consist of.
+"""The runs of the benchmark programs that the experiments consist of.
 
 A run is one process: one codec with one group of settings, on frames of one size. It either
-saves the bitstreams, untimed, or times the encodes. This module uses the standard library
+saves the bitstreams, untimed, or times the encodes, one after the other or in a replay in
+real time. This module uses the standard library
 only, so that it also works without Bazel.
 """
 
@@ -20,6 +21,9 @@ import run_configuration as rc
 
 _RGB_CODECS = ("libjxl", "gjxl")
 _NVENC_CODECS = ("nvenc-hevc", "nvenc-av1")
+
+# Stands for the pipeline depth that follows from the results of `depth_selection_runs`.
+CHOSEN_PIPELINE_DEPTH = "chosen"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -66,17 +70,19 @@ def _name(codec: str, settings: Mapping[str, object]) -> str:
                               for name, value in settings.items())])
 
 
+def _options(settings: Mapping[str, object]) -> list[str]:
+    return [f"--{name}" if value is True else f"--{name}={value}"
+            for name, value in settings.items()]
+
+
 def _run(encoder: Encoder, rate_setting: float, frames: prepared_inputs.Frames,
          length_options: Sequence[str] = ()) -> Run:
     [(width, height)] = {(file.width, file.height) for file in frames.files}
     settings = {**encoder.settings, encoder.ladder.option: rate_setting}
     options = [f"--codec={encoder.codec}", f"--dims={width}x{height}",
-               f"--dataset={frames.input_name}",
-               *(f"--{name}" if value is True else f"--{name}={value}"
-                 for name, value in settings.items())]
+               f"--dataset={frames.input_name}", *_options(settings)]
     if encoder.codec == "cujpegxl" and frames.colour is not None:
-        options += [f"--{name}={value}"
-                    for name, value in dataclasses.asdict(frames.colour).items()]
+        options += _options(dataclasses.asdict(frames.colour))
     return Run(name=f"{_name(encoder.codec, settings)}_{width}x{height}",
                encoder=encoder, curve=_name(encoder.codec, encoder.settings),
                program=encoder.program, options=(*options, *length_options), frames=frames)
@@ -160,6 +166,40 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
                      for encoder in _nvenc_encoders("inter")
                      for rate_setting in encoder.ladder.timed_settings]
     return runs
+
+
+def _real_time_run(inputs_dir: pathlib.Path, input_name: str, distance: float,
+                   settings: Mapping[str, object]) -> Run:
+    frames = prepared_inputs.load_frames(inputs_dir, input_name, "nv12")
+    [(width, height)] = {(file.width, file.height) for file in frames.files}
+    encoder = Encoder("cujpegxl", settings)
+    all_settings = {**settings, "distance": distance}
+    options = _options({
+        "dims": f"{width}x{height}", "dataset": input_name, **all_settings,
+        **dataclasses.asdict(frames.colour), "fps": rc.REAL_TIME_FPS,
+        "warmup-seconds": rc.REAL_TIME_UNTIMED_SECONDS, "seconds": rc.REAL_TIME_TIMED_SECONDS,
+        "tegrastats-interval-ms": rc.REAL_TIME_TEGRASTATS_INTERVAL_MS})
+    return Run(name=_name(input_name, all_settings), encoder=encoder,
+               curve=_name(input_name, settings), program="real_time_bench",
+               options=tuple(options), frames=frames)
+
+
+def depth_selection_runs(inputs_dir: pathlib.Path) -> dict[int, Run]:
+    """The real-time runs that decide on the pipeline depth of the others, by their depth."""
+    return {depth: _real_time_run(inputs_dir, rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,
+                                  {"pipeline-depth": depth})
+            for depth in rc.REAL_TIME_PIPELINE_DEPTHS}
+
+
+def real_time_runs(inputs_dir: pathlib.Path) -> list[Run]:
+    """All real-time runs, in their order; the last one only copies the frames to the GPU."""
+    return [*depth_selection_runs(inputs_dir).values(),
+            *(_real_time_run(inputs_dir, input_name, distance,
+                             {"pipeline-depth": CHOSEN_PIPELINE_DEPTH})
+              for input_name, distance in rc.REAL_TIME_FURTHER_SETTINGS),
+            _real_time_run(inputs_dir, rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,
+                           {"pipeline-depth": rc.REAL_TIME_PIPELINE_DEPTHS[0],
+                            "copies-only": True})]
 
 
 def shuffled_rounds(runs: Sequence[Run]) -> list[list[Run]]:

@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-# Cross-builds encode_bench and rgb_bench of cujpegxl and of its ablation variants for the
-# Jetson.
+# Cross-builds the benchmark programs with cujpegxl and with its ablation variants for the
+# Jetson: encode_bench, rgb_bench and real_time_bench.
 #
 # Usage: build_for_orin.sh BUILDS BUILD...
 #
@@ -16,7 +16,10 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-readonly TOOLS=(encode_bench rgb_bench)
+readonly TARGETS=(@cujpegxl//tools/benchmark:encode_bench @cujpegxl//tools/benchmark:rgb_bench
+    //real_time:real_time_bench)
+readonly PROGRAMS=(external/cujpegxl+/tools/benchmark/encode_bench
+    external/cujpegxl+/tools/benchmark/rgb_bench real_time/real_time_bench)
 
 die() {
     echo "build_for_orin.sh: $*" >&2
@@ -29,7 +32,7 @@ variant_patch() { echo "$PWD/patches/ablation/$1.patch"; }
 stamp_lines() { tr '\0' '\n' < "$1" | grep -a '^STABLE_' | sort -u; }
 
 build() {
-    local build=$1 checkout=$scratch/$1/cujpegxl programs=$scratch/$1/programs patch tool
+    local build=$1 checkout=$scratch/$1/cujpegxl programs=$scratch/$1/programs patch program
     local patches=("$PWD/patches/cujpegxl_module.patch")
     unset CUJPEGXL_VARIANT
     if [[ $build != production ]]; then
@@ -46,14 +49,14 @@ build() {
     done
 
     bazelisk build --config=jetson_jp62 --config=stamp --lockfile_mode=error \
-        --override_module=cujpegxl="$checkout" "${TOOLS[@]/#/@cujpegxl//tools/benchmark:}"
+        --override_module=cujpegxl="$checkout" "${TARGETS[@]}"
     # The stamp has the pinned commit and the variant even if Bazel built other sources.
     [[ bazel-out/../external/cujpegxl+ -ef $checkout ]] || die "Bazel did not build $checkout"
     mkdir "$programs"
-    for tool in "${TOOLS[@]}"; do
-        cp -L "bazel-bin/external/cujpegxl+/tools/benchmark/$tool" "$programs"
-        diff <(stamp_lines "$scratch/stamp") <(stamp_lines "$programs/$tool") >&2 ||
-            die "$tool does not have the stamp of $build"
+    for program in "${PROGRAMS[@]}"; do
+        cp -L "bazel-bin/$program" "$programs"
+        diff <(stamp_lines "$scratch/stamp") <(stamp_lines "$programs/${program##*/}") >&2 ||
+            die "${program##*/} does not have the stamp of $build"
     done
     mv -T "$programs" "$builds/$build"
 }

@@ -168,6 +168,23 @@ def timed_run(codec: str, machine: str) -> TimedRun:
 NVENC_INTER_UNTIMED_SECONDS = 10
 NVENC_INTER_UNTIMED_SEQUENCE_FRAMES = 30
 
+
+# Real-time replay on the Orin. The smallest of the pipeline depths that drops no frame of the
+# video at the first distance, or the largest if all do, is used for the further inputs and
+# distances.
+
+REAL_TIME_FPS = 30
+REAL_TIME_UNTIMED_SECONDS = 10
+REAL_TIME_TIMED_SECONDS = 600
+REAL_TIME_INPUT = "uvg_r"
+REAL_TIME_DISTANCE = 1.0
+REAL_TIME_PIPELINE_DEPTHS = (1, 2, 3)
+REAL_TIME_FURTHER_SETTINGS = (("uvg_r", 0.5), ("uvg_r", 3.0), ("noise", 0.5))
+REAL_TIME_TEGRASTATS_INTERVAL_MS = 100
+
+
+# Conditions of the timed runs.
+
 NVIDIA_SMI_INTERVAL_SECONDS = 1
 TEGRASTATS_INTERVAL_MS = 250
 

@@ -20,20 +20,23 @@ SCRIPT, WORKSPACE_STATUS, *PATCHES = [pathlib.Path(arg).resolve() for arg in sys
 # and $STALE_VARIANT make it build other sources, or leave programs of another variant.
 BAZELISK = r"""#!/usr/bin/env bash
 set -euo pipefail
+target_path() { local path=${1#//}; echo "${path/://}"; }
 for argument in "$@"; do
     case $argument in
         --override_module=cujpegxl=*) sources=${argument#*=*=} ;;
-        @cujpegxl//tools/benchmark:*) programs+=("${argument#*:}") ;;
+        @cujpegxl//*:*) programs+=("external/cujpegxl+/$(target_path "${argument#@cujpegxl}")") ;;
+        //*:*) programs+=("$(target_path "$argument")") ;;
     esac
 done
-mkdir -p execroot/bazel-out/bin/external/cujpegxl+/tools/benchmark execroot/external
+mkdir -p execroot/bazel-out/bin execroot/external
 ln -sfn execroot/bazel-out bazel-out
 ln -sfn execroot/bazel-out/bin bazel-bin
 ln -sfn "${IGNORED_OVERRIDE:-$sources}" execroot/external/cujpegxl+
 export CUJPEGXL_VARIANT=${STALE_VARIANT:-${CUJPEGXL_VARIANT:-}}
 for program in "${programs[@]}"; do
+    mkdir -p "$(dirname "bazel-bin/$program")"
     { cat "$sources"/{module,stage} && printf '\0' && tools/workspace_status.sh && printf '\0'; } \
-        > "bazel-bin/external/cujpegxl+/tools/benchmark/$program"
+        > "bazel-bin/$program"
 done
 """
 
@@ -119,7 +122,7 @@ class BuildForOrinTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         for build, stage in (("X1", "stage of X1"), ("production", "pinned stage"),
                              ("X2", "stage of X2")):
-            for program in ("encode_bench", "rgb_bench"):
+            for program in ("encode_bench", "rgb_bench", "real_time_bench"):
                 with self.subTest(build=build, program=program):
                     content = (self.builds / build / program).read_text()
                     self.assertTrue(content.startswith(f"patched module\n{stage}\n"))

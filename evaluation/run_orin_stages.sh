@@ -8,7 +8,7 @@
 #
 #   MANIFEST  directory written by write_orin_manifest.py
 #   BUILDS    directory with one directory per build, "production" or the name of an ablation
-#             variant, that holds the programs encode_bench and rgb_bench
+#             variant, that holds the programs encode_bench, rgb_bench and real_time_bench
 #   INPUTS    directory written by prepare_inputs.py
 #   RESULTS   directory of the results, created if missing
 #
@@ -16,8 +16,10 @@
 #   run.json               the run document
 #   program.log            the output of the program
 #   *.jxl                  the bitstreams of a saving run
-#   conditions.txt         the output of orin_conditions.sh before and after a timed run
-#   tegrastats.log         the log of tegrastats next to a timed run
+#   conditions.txt         the output of orin_conditions.sh before and after a timed or a
+#                          real-time run
+#   tegrastats.log         the log of tegrastats next to a timed run; that of a real-time run
+#                          is part of its run document
 # It appears there only when it is complete, and is then never repeated: to continue after an
 # interruption, start the same stages again. Its bitstreams can be deleted once they are
 # copied elsewhere, as long as the directory stays.
@@ -45,6 +47,15 @@ log() { echo "$(date -u +%FT%TZ) $*"; }
 die() {
     log "error: $*" >&2
     exit 1
+}
+
+# A Jetson can fail to allocate device memory while most of its memory holds cached files, even
+# though the kernel could free it.
+drop_from_page_cache() {
+    local file
+    for file in "$@"; do
+        dd if="$file" iflag=nocache count=0 status=none
+    done
 }
 
 # Uses the variables of the run in progress.
@@ -89,8 +100,9 @@ run_program() {
         reject "the program is a build of ${stamped_build:-production}, not of $build"
 }
 
-time_encodes() {
-    local before after violated tegrastats_pid
+# Calls "$@", which runs the program, and checks the conditions before and after it.
+run_undisturbed() {
+    local before after violated
     before=$("$scripts/orin_conditions.sh")
     violated=$(grep -vxFf <(echo "$before") "$manifest/conditions.txt" || true)
     [[ -z $violated ]] ||
@@ -100,6 +112,17 @@ time_encodes() {
     sync
     wait_until_machine_is_idle || die "another program uses the CPU or the GPU"
 
+    "$@"
+
+    after=$("$scripts/orin_conditions.sh")
+    printf 'before\n%s\n\nafter\n%s\n' "$before" "$after" > "$work/conditions.txt"
+    [[ $before == "$after" ]] || reject "the conditions changed during the run, see conditions.txt"
+    wait_until_machine_is_idle ||
+        reject "another program used the CPU or the GPU at the end of the run"
+}
+
+time_encodes() {
+    local tegrastats_pid
     # Ends with this program, however that ends.
     setpriv --pdeathsig TERM tegrastats \
         --interval "$(<"$manifest/tegrastats_interval_ms.txt")" \
@@ -108,13 +131,31 @@ time_encodes() {
     run_program "$@"
     kill "$tegrastats_pid" 2> /dev/null || reject "tegrastats ended before the program"
     wait "$tegrastats_pid" 2> /dev/null || true
-
-    after=$("$scripts/orin_conditions.sh")
-    printf 'before\n%s\n\nafter\n%s\n' "$before" "$after" > "$work/conditions.txt"
-    [[ $before == "$after" ]] || reject "the conditions changed during the run, see conditions.txt"
     [[ -s $work/tegrastats.log ]] || reject "tegrastats logged nothing"
-    wait_until_machine_is_idle ||
-        reject "another program used the CPU or the GPU at the end of the run"
+}
+
+# Prints the first pipeline depth that dropped no frame, or the last one.
+chosen_pipeline_depth() {
+    local depths depth run dropped
+    mapfile -t depths < "$manifest/pipeline_depths.tsv"
+    for depth in "${depths[@]}"; do
+        run=${depth#*$'\t'} depth=${depth%%$'\t'*}
+        dropped=$(sed -n 's/^ *"dropped_frames": \([0-9]*\),\?$/\1/p' \
+            "$results/real_time/$run/run.json")
+        [[ -n $dropped ]] || die "the run document of $run has no number of dropped frames"
+        ((dropped > 0)) || break
+    done
+    echo "$depth"
+}
+
+replay_in_real_time() {
+    local arguments=("$@") depth
+    if [[ " $* " == *" --pipeline-depth=chosen "* ]]; then
+        depth=$(chosen_pipeline_depth)
+        log "the pipeline depth is $depth"
+        arguments=("${arguments[@]/#--pipeline-depth=chosen/--pipeline-depth=$depth}")
+    fi
+    run_program "${arguments[@]}"
 }
 
 save_encodes() {
@@ -174,6 +215,8 @@ for stage in "$@"; do
     log "checking the frames of $stage"
     sha256sum --check --quiet "$manifest/$stage.sha256" ||
         die "the frames of $stage are not those of the manifest"
+    mapfile -t frames < <(cut -d ' ' -f 3- "$manifest/$stage.sha256")
+    drop_from_page_cache "${frames[@]}"
     mapfile -t programs < <(cut -f 3,4 --output-delimiter=/ "$manifest/$stage.tsv" | sort -u)
     for program in "${programs[@]}"; do
         [[ -x $builds/$program ]] || die "there is no program $builds/$program"
@@ -191,7 +234,8 @@ for stage in "$@"; do
         rm -rf "$work"
         mkdir "$work"
         case $kind in
-            timed) time_encodes "${fields[@]:4}" ;;
+            timed) run_undisturbed time_encodes "${fields[@]:4}" ;;
+            real_time) run_undisturbed replay_in_real_time "${fields[@]:4}" ;;
             saving) save_encodes "${fields[@]:4}" ;;
             *) die "unknown kind of run: $kind" ;;
         esac
@@ -199,6 +243,7 @@ for stage in "$@"; do
         # After a power failure, no complete run may have empty files.
         sync
         mv -T "$work" "$results/$stage/$name"
+        drop_from_page_cache "$results/$stage/$name"/*
     done
     log "$stage is complete"
 done

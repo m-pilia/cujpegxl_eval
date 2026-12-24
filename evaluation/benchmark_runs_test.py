@@ -101,6 +101,26 @@ class BenchmarkRunsTest(unittest.TestCase):
             for mode in ("intra", "inter")}
         self.assertEqual(bitstream_frames, {"intra": 1, "inter": 3})
 
+    def test_options_of_the_real_time_runs(self) -> None:
+        runs = {run.name: run for run in benchmark_runs.real_time_runs(self.inputs)}
+        self.assertEqual(list(runs), [
+            "uvg_r_pipeline-depth=1_distance=1.0", "uvg_r_pipeline-depth=2_distance=1.0",
+            "uvg_r_pipeline-depth=3_distance=1.0", "uvg_r_pipeline-depth=chosen_distance=0.5",
+            "uvg_r_pipeline-depth=chosen_distance=3.0", "noise_pipeline-depth=chosen_distance=0.5",
+            "uvg_r_pipeline-depth=1_copies-only_distance=1.0"])
+        pace = ("--fps=30", "--warmup-seconds=10", "--seconds=600", "--tegrastats-interval-ms=100")
+        self.assertEqual(runs["uvg_r_pipeline-depth=chosen_distance=3.0"].options,
+                         ("--dims=3840x2160", "--dataset=uvg_r", "--pipeline-depth=chosen",
+                          "--distance=3.0", "--matrix=bt709", "--range=limited", "--siting=left",
+                          *pace))
+        self.assertEqual(runs["noise_pipeline-depth=chosen_distance=0.5"].options,
+                         ("--dims=3840x2160", "--dataset=noise", "--pipeline-depth=chosen",
+                          "--distance=0.5", "--matrix=bt709", "--range=full", "--siting=center",
+                          *pace))
+        self.assertIn("--copies-only",
+                      runs["uvg_r_pipeline-depth=1_copies-only_distance=1.0"].options)
+        self.assertEqual({run.program for run in runs.values()}, {"real_time_bench"})
+
     def test_rounds_have_the_same_runs_in_different_but_fixed_orders(self) -> None:
         runs = list(self._timed(rc.ORIN).values())
         rounds = benchmark_runs.shuffled_rounds(runs)

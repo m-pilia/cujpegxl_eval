@@ -43,6 +43,11 @@ def write_inputs(inputs: pathlib.Path) -> None:
     for name in ("clic", "jpeg_ai"):
         _write_input(inputs / name, name, IMAGE_SIZES, rc.STILL_IMAGE_COLOUR,
                      ("nv12", "rgb", "original-rgb"))
+    _write_input(inputs / "noise", "noise", {"noise_0": (3840, 2160)}, rc.STILL_IMAGE_COLOUR,
+                 ("nv12",))
+    _write_input(inputs / "uvg_r", "uvg",
+                 {f"{sequence}_f{index}": (3840, 2160) for sequence in SEQUENCES
+                  for index in range(2)}, rc.VIDEO_COLOUR, ("nv12",), (0, 2))
     for resolution, size in (("2160p", (3840, 2160)), ("1080p", (1920, 1080))):
         _write_input(inputs / f"uvg_f_{resolution}", "uvg", dict.fromkeys(VIDEO_FRAMES, size),
                      rc.VIDEO_COLOUR, ("nv12", "rgb"), (0, 1))

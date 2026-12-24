@@ -22,29 +22,37 @@ import write_orin_manifest
 
 # Records its command and writes its results like the benchmark programs, with the stamp of
 # the build that its directory is named after, or that in "stamp". A timed run lasts until
-# tegrastats has logged a sample. The hook runs before the results are written.
+# tegrastats has logged a sample. A real-time run drops the frames that "dropped_at_depth_DEPTH"
+# says, or none. The hook runs before the results are written.
 PROGRAM = """#!/usr/bin/env bash
 set -eu
 for argument in "$@"; do
     case $argument in
         --output=*) output=${argument#*=} ;;
         --save-dir=*) save_dir=${argument#*=} ;;
+        --pipeline-depth=*) depth=${argument#*=} ;;
     esac
 done
 echo "$0 $*" >> "$STATE/commands"
 if [[ -f $STATE/hook ]]; then . "$STATE/hook"; fi
 if [[ -n ${save_dir:-} ]]; then
     echo bitstream > "$save_dir/frame.jxl"
-else
+elif [[ $0 != */real_time_bench ]]; then
     until [[ -s ${output%/*}/tegrastats.log ]]; do sleep 0.01; done
 fi
 build=$(basename "$(dirname "$0")")
-if [[ -f $STATE/stamp ]]; then
-    cat "$STATE/stamp"
-else
-    echo '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"'
-    [[ $build == production ]] || echo "\\"STABLE_CUJPEGXL_VARIANT\\": \\"$build\\""
-fi > "$output"
+{
+    if [[ -f $STATE/stamp ]]; then
+        cat "$STATE/stamp"
+    else
+        echo '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"'
+        [[ $build == production ]] || echo "\\"STABLE_CUJPEGXL_VARIANT\\": \\"$build\\""
+    fi
+    if [[ $0 == */real_time_bench ]]; then
+        dropped=$(cat "$STATE/dropped_at_depth_$depth" 2> /dev/null || echo 0)
+        echo "      \\"dropped_frames\\": $dropped,"
+    fi
+} > "$output"
 """
 
 TEGRASTATS = """#!/usr/bin/env bash
@@ -56,6 +64,12 @@ done
 
 CONDITIONS = """#!/usr/bin/env bash
 cat "$STATE/conditions"
+"""
+
+# Of the options that the script uses, only those that drop a file from the page cache.
+DD = """#!/usr/bin/env bash
+[[ $* == "if="*" iflag=nocache count=0 status=none" && -e ${1#if=} ]]
+echo "${1#if=}" >> "$STATE/dropped_from_page_cache"
 """
 
 DF = """#!/usr/bin/env bash
@@ -82,8 +96,9 @@ class OrinStagesTest(unittest.TestCase):
         self._write_program("scripts/orin_conditions.sh", CONDITIONS)
         self._write_program("bin/tegrastats", TEGRASTATS)
         self._write_program("bin/df", DF)
+        self._write_program("bin/dd", DD)
         for build in (experiment_stages.PRODUCTION, "A6b"):
-            for name in ("encode_bench", "rgb_bench"):
+            for name in ("encode_bench", "rgb_bench", "real_time_bench"):
                 self._write_program(f"builds/{build}/{name}", PROGRAM)
 
         self.state.mkdir()
@@ -125,6 +140,10 @@ class OrinStagesTest(unittest.TestCase):
     def _commands(self) -> list[str]:
         path = self.state / "commands"
         return path.read_text().splitlines() if path.exists() else []
+
+    def _replayed_depths(self) -> list[str]:
+        return [option.partition("=")[2] for command in self._commands()
+                for option in command.split() if option.startswith("--pipeline-depth=")]
 
     def _complete(self, stage: str) -> set[str]:
         return {path.name for path in (self.results / stage).glob("*")}
@@ -247,6 +266,70 @@ class OrinStagesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("runs of another production/encode_bench", result.stdout)
         self.assertEqual(len(self._commands()), 1)
+
+    def test_real_time_stage_leaves_document_and_conditions_of_every_run(self) -> None:
+        result = self._run("real_time")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        lines = (self.root / "manifest" / "real_time.tsv").read_text().splitlines()
+        self.assertEqual(self._complete("real_time"), {line.split("\t")[1] for line in lines})
+        for run in (self.results / "real_time").iterdir():
+            self.assertEqual({path.name for path in run.iterdir()},
+                             {"run.json", "program.log", "conditions.txt"})
+        self.assertEqual(self._commands()[0], " ".join(
+            [str(self.root / "builds" / "production" / "real_time_bench"),
+             *lines[0].split("\t")[4:], f"--output={self.results / 'running' / 'run.json'}"]))
+
+    def test_further_replays_use_the_smallest_depth_that_drops_no_frame_or_the_largest(
+            self) -> None:
+        for dropped, chosen in (((0, 0, 0), "1"), ((5, 0, 0), "2"), ((10, 20, 0), "3"),
+                                ((18000, 9, 1), "3"), ((3, 0, 7), "2")):
+            with self.subTest(dropped=dropped):
+                for depth, frames in enumerate(dropped, start=1):
+                    self._set_state(f"dropped_at_depth_{depth}", str(frames))
+                self.assertEqual(self._run("real_time").returncode, 0)
+                self.assertEqual(self._replayed_depths(),
+                                 ["1", "2", "3", chosen, chosen, chosen, "1"])
+                shutil.rmtree(self.results)
+                (self.state / "commands").unlink()
+
+    def test_the_chosen_depth_is_the_same_after_an_interruption(self) -> None:
+        self._set_state("dropped_at_depth_1", "5")
+        self._set_state("hook", '[[ $(wc -l < "$STATE/commands") != 5 ]] || kill -KILL $PPID $$')
+        self.assertNotEqual(self._run("real_time").returncode, 0)
+        self.assertEqual(self._run("real_time").returncode, 0)
+        self.assertEqual(self._replayed_depths(), ["1", "2", "3", "2", "2", "2", "2", "1"])
+
+    def test_chooses_no_depth_without_the_number_of_dropped_frames(self) -> None:
+        self._set_state("dropped_at_depth_2", "unknown")
+        self._set_state("dropped_at_depth_1", "1")
+        result = self._run("real_time")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("has no number of dropped frames", result.stdout)
+        self.assertEqual(self._replayed_depths(), ["1", "2", "3"])
+
+    def test_a_real_time_run_obeys_the_rules_of_the_timed_runs(self) -> None:
+        for name, value, message in (("gpu_load", "5", "another program uses"),
+                                     ("conditions", "power_mode=7W", "conditions are violated")):
+            with self.subTest(name):
+                before = (self.state / name).read_text()
+                self._set_state(name, value)
+                result = self._run("real_time")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stdout)
+                self.assertEqual(self._commands(), [])
+                (self.state / name).write_text(before)
+        self._set_state("hook", 'echo 30 > "$STATE/gpu_load"')
+        self.assertEqual(self._run("real_time").returncode, 1)
+        self.assertEqual(self._complete("real_time"), set())
+        [reason] = self._rejected_reasons()
+        self.assertIn("another program used", reason)
+
+    def test_leaves_neither_frames_nor_results_in_the_page_cache(self) -> None:
+        [name] = self._keep_runs("clic", 1)
+        self.assertEqual(self._run("clic").returncode, 0)
+        dropped = (self.state / "dropped_from_page_cache").read_text().splitlines()
+        self.assertIn("clic/a.nv12", dropped)
+        self.assertIn(str(self.results / "clic" / name / "frame.jxl"), dropped)
 
     def test_saves_in_batches_if_the_disk_is_full(self) -> None:
         names = self._keep_runs("clic", 2)

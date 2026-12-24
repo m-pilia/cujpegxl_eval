@@ -13,9 +13,10 @@ The encoders, the benchmark programs and the quality metrics are those of cujpeg
 | `evaluation/write_orin_manifest.py`, `evaluation/run_orin_stages.sh` | List the runs on the Jetson, and execute them there |
 | `evaluation/score_stages.py` | Scores the files that any of the machines saved |
 | `evaluation/compare_machines.py` | Compares the files that the same encoders write on two machines |
+| `real_time/` | The program that replays frames in real time on the Jetson |
 | `patches/cujpegxl_module.patch` | Makes cujpegxl's tools usable from another Bazel module; it changes no source file |
 | `patches/ablation` | The modifications of cujpegxl for the ablation |
-| `tools/build_for_orin.sh` | Builds cujpegxl and its ablation variants for the Jetson |
+| `tools/build_for_orin.sh` | Builds the benchmark programs for the Jetson, with cujpegxl and its ablation variants |
 | `tools/workspace_status.sh` | The build stamp |
 
 ## Machines
@@ -90,7 +91,7 @@ This converts the datasets with cujpegxl's `corpus_prep` to the raw frames that 
 
 ## Runs on the Jetson
 
-The Jetson needs neither Bazel nor Python, only what JetPack installs. On another machine, build the two benchmark programs, of cujpegxl and of its [ablation variants](#ablation-variants), and list the runs:
+The Jetson needs neither Bazel nor Python, only what JetPack installs. On another machine, build the benchmark programs, with cujpegxl and with its [ablation variants](#ablation-variants), and list the runs:
 
 ```sh
 tools/build_for_orin.sh $BUILDS production A2 A3 A4 A5 A6 A6b A7 A9 A14a A14b
@@ -99,7 +100,7 @@ python3 evaluation/write_orin_manifest.py --inputs $INPUTS --out-dir $MANIFEST
 
 This groups the runs into stages, which `--help` lists, and gives each run its command line. The timed runs of `round_1` to `round_5` are in a shuffled order that is always the same. Of the inputs, only the `manifest.json` files are needed here.
 
-Copy to the Jetson: the manifest; the inputs `clic`, `jpeg_ai`, `uvg_f_2160p` and `uvg_f_1080p`; `evaluation/run_orin_stages.sh` and `evaluation/orin_conditions.sh`, into one directory; and `$BUILDS`. Then run the stages there, detached from the terminal:
+Copy to the Jetson: the manifest; the inputs `clic`, `jpeg_ai`, `uvg_f_2160p`, `uvg_f_1080p`, `uvg_r` and `noise`; `evaluation/run_orin_stages.sh` and `evaluation/orin_conditions.sh`, into one directory; and `$BUILDS`. Then run the stages there, detached from the terminal:
 
 ```sh
 setsid ./run_orin_stages.sh $MANIFEST $BUILDS $INPUTS $RESULTS round_1 < /dev/null >> round_1.log 2>&1 &
@@ -110,6 +111,32 @@ Every complete run has a directory `$RESULTS/<stage>/<run>` with its run documen
 Timed runs need the 15 W power mode, locked clocks (`jetson_clocks`), and a machine that does nothing else. Before and after every timed run, the program checks the power mode, the CPU and GPU clocks, the counters of clock changes and of over-current events, and that the CPU and the GPU are idle. It stops with an error if they are not as `evaluation/run_configuration.py` says, and keeps the run in question in `$RESULTS/rejected`. It never changes a setting. It does not notice another program that starts and ends during a run; the logs of `tegrastats` show the load of every core and of the GPU.
 
 Copying files or logging in during a timed run disturbs it. To copy the results of each round as soon as it ends, start the rounds one by one. `flock $RESULTS/.lock true` waits for the end without using the CPU.
+
+### Replay in real time
+
+The stage `real_time` replays 3840x2160 frames at 30 frames per second for 10 minutes per configuration, after a warm-up of 10 s at the same pace. `real_time_bench` holds the frames in pinned host memory and releases one per frame period, on a schedule that never moves. If one of its input buffers on the GPU is free at that moment, it copies the frame there and encodes it; otherwise the frame is dropped. There is one input buffer more than the pipeline depth, and a buffer is free again when the encoder signals that it has read it.
+
+The runs come in this order:
+
+1. The video at distance 1.0 with the pipeline depths 1, 2 and 3.
+2. The video at distances 0.5 and 3.0, and uniform noise at distance 0.5, with the smallest depth that dropped no frame in the first runs, or with depth 3 if all of them did. The driver chooses it and writes it to the log.
+3. The video, only copied to the GPU while the encoder is idle: the power, CPU time and GPU use of the replay itself.
+
+They obey the same rules as the timed runs. The run document has one row, which leaves out the warm-up:
+
+| Values | Meaning |
+|---|---|
+| `released_frames`, `encoded_frames`, `dropped_frames` | Every released frame is either encoded or dropped |
+| `latency_*` | From the scheduled release of a frame to its complete bitstream in host memory, with the copy to the GPU and any wait; of the encoded frames |
+| `late_frames` | Encoded frames with a latency of more than one frame period |
+| `completion_interval_stddev_us` | Standard deviation of the time between two completed frames in a row; a dropped frame between them makes it longer |
+| `release_lag_*` | From the scheduled release to the moment when the program looked for a free buffer: the error of the timer. It is part of the latency |
+| `cpu_us_per_frame`, `cpu_threads` | CPU time of the process per encoded frame, and of each thread in user and system mode. `encoder` are the encoder's threads, `pacer`, `submitter`, `receiver` and `tegra_monitor` those of the replay |
+| `gpu_busy_share` | Share of the time in which the GPU was busy, from the cycle counters of its power management unit |
+| `mean_power_mw`, `energy_mj_per_frame` | Mean of the samples of `tegrastats`, which takes one about every 105 ms at its setting of 100 ms, and the energy per encoded frame that follows from it, for the whole module (`VDD_IN`) and for its CPU and GPU (`VDD_CPU_GPU_CV`). Both include the replay itself and the idle machine. To leave these out, subtract the mean power of the run that only copies, not its energy per frame: the two runs may differ in the number of encoded frames |
+| `encoder_memory_bytes` | Memory that the encoder uses at the end of the run, on the CPU and on the GPU, which share it, with a few MB of `tegrastats` |
+| `frames` | Latency, size and release lag of every frame |
+| `tegrastats` | Every line of `tegrastats` in the measured time, with the GPU's counters |
 
 ## Ablation variants
 
@@ -207,7 +234,7 @@ Set `CUJPEGXL_COMMIT` in `MODULE.bazel`. Bazel ignores the toolchain setup of a 
 bazelisk test --config=gtx1080ti //...
 ```
 
-The tests need neither a GPU nor a network connection.
+The tests need no network connection. Those tagged `gpu` need the GPU of the configuration; `--test_tag_filters=-gpu` leaves them out.
 
 ## License
 

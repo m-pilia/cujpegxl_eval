@@ -1,0 +1,151 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+cc_library(
+    name = "release_schedule",
+    hdrs = ["release_schedule.h"],
+)
+
+cc_test(
+    name = "release_schedule_test",
+    size = "small",
+    srcs = ["release_schedule_test.cc"],
+    deps = [
+        ":release_schedule",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "replay",
+    srcs = ["replay.cc"],
+    hdrs = ["replay.h"],
+    linkopts = ["-lpthread"],
+    deps = [":release_schedule"],
+)
+
+cc_test(
+    name = "replay_test",
+    size = "small",
+    srcs = ["replay_test.cc"],
+    deps = [
+        ":release_schedule",
+        ":replay",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "frame_results",
+    srcs = ["frame_results.cc"],
+    hdrs = ["frame_results.h"],
+    deps = [
+        ":release_schedule",
+        ":replay",
+        "@cujpegxl//tools/benchmark:benchmark_stats",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "frame_results_test",
+    size = "small",
+    srcs = ["frame_results_test.cc"],
+    deps = [
+        ":frame_results",
+        ":release_schedule",
+        ":replay",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "thread_cpu_time",
+    srcs = ["thread_cpu_time.cc"],
+    hdrs = ["thread_cpu_time.h"],
+)
+
+cc_test(
+    name = "thread_cpu_time_test",
+    size = "small",
+    srcs = ["thread_cpu_time_test.cc"],
+    deps = [
+        ":thread_cpu_time",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "tegra_monitor",
+    srcs = ["tegra_monitor.cc"],
+    hdrs = ["tegra_monitor.h"],
+    linkopts = ["-lpthread"],
+    deps = [":release_schedule"],
+)
+
+cc_test(
+    name = "tegra_monitor_test",
+    size = "small",
+    srcs = ["tegra_monitor_test.cc"],
+    deps = [
+        ":release_schedule",
+        ":tegra_monitor",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "gpu_sinks",
+    srcs = ["gpu_sinks.cc"],
+    hdrs = ["gpu_sinks.h"],
+    deps = [
+        ":replay",
+        "@cuda//:cuda_runtime_static",
+        "@cujpegxl//:cujpegxl_headers",
+        "@cujpegxl//src:cujpegxl_lib",
+        "@cujpegxl//tools/benchmark:bench_run",
+        "@cujpegxl//tools/benchmark:check_cuda",
+    ],
+)
+
+cc_test(
+    name = "gpu_sinks_gpu_test",
+    size = "small",
+    srcs = ["gpu_sinks_gpu_test.cc"],
+    # The static CUDA runtime does not export its symbols to shared libraries.
+    linkstatic = True,
+    tags = ["gpu"],
+    deps = [
+        ":gpu_sinks",
+        ":release_schedule",
+        ":replay",
+        "@cuda//:cuda_runtime_static",
+        "@cujpegxl//:cujpegxl_headers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_binary(
+    name = "real_time_bench",
+    srcs = ["real_time_bench.cc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":frame_results",
+        ":gpu_sinks",
+        ":release_schedule",
+        ":replay",
+        ":tegra_monitor",
+        ":thread_cpu_time",
+        "@cuda//:cuda_runtime_static",
+        "@cujpegxl//:cujpegxl_headers",
+        "@cujpegxl//src:worker_pool",
+        "@cujpegxl//tools/benchmark:bench_options",
+        "@cujpegxl//tools/benchmark:bench_run",
+        "@cujpegxl//tools/benchmark:check_cuda",
+        "@cujpegxl//tools/metadata:run_metadata",
+        "@nlohmann_json//:json",
+    ],
+)

@@ -5,11 +5,15 @@
 
 The runs are grouped into the stages that experiment_stages.py describes.
 
-STAGE.tsv has one run per line, with tab-separated fields: "timed" or "saving", the name of
-the run, the build, the program and its arguments, with file names relative to the directory
-of the inputs. STAGE.sha256 has the checksums of the frames. conditions.txt has the lines that
-orin_conditions.sh must print for the timed runs, and tegrastats_interval_ms.txt the interval
-of the log that is taken next to them.
+STAGE.tsv has one run per line, with tab-separated fields: "timed", "real_time" or "saving",
+the name of the run, the build, the program and its arguments, with file names relative to the
+directory of the inputs. STAGE.sha256 has the checksums of the frames. conditions.txt has the
+lines that orin_conditions.sh must print for the timed and the real-time runs, and
+tegrastats_interval_ms.txt the interval of the log that is taken next to the timed runs.
+
+Runs with the argument --pipeline-depth=chosen take the first depth in pipeline_depths.tsv that
+dropped no frame, or the last one. That file has the depths in ascending order, each with the
+name of the real-time run that tells whether it drops frames.
 
 This program uses the standard library only, so that it also works without Bazel.
 """
@@ -20,6 +24,7 @@ import argparse
 import pathlib
 import sys
 
+import benchmark_runs
 import experiment_stages
 import run_configuration as rc
 
@@ -35,6 +40,9 @@ def write(inputs_dir: pathlib.Path, out_dir: pathlib.Path) -> None:
         (out_dir / f"{name}.tsv").write_text("".join(f"{line}\n" for line in lines))
         (out_dir / f"{name}.sha256").write_text(
             "".join(f"{sha256}  {path}\n" for path, sha256 in checksums.items()))
+    (out_dir / "pipeline_depths.tsv").write_text("".join(
+        f"{depth}\t{run.name}\n"
+        for depth, run in benchmark_runs.depth_selection_runs(inputs_dir).items()))
     (out_dir / "conditions.txt").write_text(f"power_mode={rc.ORIN_POWER_MODE}\n"
                                             f"cpu_clocks_khz={rc.ORIN_CPU_CLOCK_KHZ}\n"
                                             f"gpu_clocks_hz={rc.ORIN_GPU_CLOCK_HZ}\n"
@@ -47,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--inputs", type=pathlib.Path, required=True,
                         help="Directory written by prepare_inputs.py; only the manifests of "
-                        "clic, jpeg_ai, uvg_f_2160p and uvg_f_1080p are read.")
+                        "clic, jpeg_ai, uvg_f_2160p, uvg_f_1080p, uvg_r and noise are read.")
     parser.add_argument("--out-dir", type=pathlib.Path, required=True,
                         help="Directory of the manifest, which must not exist.")
     args = parser.parse_args(argv)

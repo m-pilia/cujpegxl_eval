@@ -72,6 +72,11 @@ class ExperimentStagesTest(unittest.TestCase):
                       if stage.kind is experiment_stages.Kind.TIMED}
             self.assertEqual(len(orders), rc.ROUNDS, machine)
 
+    def test_only_the_orin_replays_in_real_time(self) -> None:
+        self.assertEqual({machine for machine, stages in self.stages.items()
+                          if any(stage.kind is experiment_stages.Kind.REAL_TIME
+                                 for stage in stages.values())}, {rc.ORIN})
+
     def test_a_machine_can_repeat_the_efforts_whose_files_come_from_the_rtx_5060(self) -> None:
         for machine, codecs in ((rc.ORIN, ("libjxl", "gjxl")), (rc.GTX_1080_TI, ("libjxl",)),
                                 (rc.RTX_5060, ())):

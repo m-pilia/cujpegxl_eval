@@ -11,6 +11,7 @@
   comparison           files of the timed frames that show whether libjxl and gjxl write
                        practically the same files on the Orin as elsewhere
   round_1, round_2...  the timed runs, in shuffled order
+  real_time            the replays in real time on the Orin
   ablation_VARIANT     the files of a modified cujpegxl
   CODEC_eEFFORT        all files of the timed frames of libjxl or gjxl at an effort, needed
                        only for the efforts that fail the comparison between the machines
@@ -37,6 +38,7 @@ TIMED_FRAMES = "uvg_f_2160p"
 
 class Kind(enum.Enum):
     TIMED = "timed"
+    REAL_TIME = "real_time"
     SAVING = "saving"
     # Saved only until they are scored.
     SCORING = "scoring"
@@ -99,6 +101,10 @@ def _round(machine: str, inputs_dir: pathlib.Path, index: int) -> Stage:
     return Stage(Kind.TIMED, rounds[index])
 
 
+def _real_time(inputs_dir: pathlib.Path) -> Stage:
+    return Stage(Kind.REAL_TIME, benchmark_runs.real_time_runs(inputs_dir))
+
+
 def stages(machine: str, inputs_dir: pathlib.Path) -> dict[str, Callable[[], Stage]]:
     """The stages of a machine; a stage reads the manifests of its inputs when it is called."""
     cujpegxl = Encoder("cujpegxl")
@@ -120,6 +126,7 @@ def stages(machine: str, inputs_dir: pathlib.Path) -> dict[str, Callable[[], Sta
             "uvg_f": saving(TIMED_FRAMES, [cujpegxl]),
             "comparison": functools.partial(_comparison, inputs_dir),
             **rounds,
+            "real_time": functools.partial(_real_time, inputs_dir),
             **{f"ablation_{variant}": saving("clic", [cujpegxl], variant)
                for variant in rc.ABLATION_VARIANTS},
             **repeated,
