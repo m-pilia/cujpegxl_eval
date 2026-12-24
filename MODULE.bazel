@@ -4,7 +4,7 @@
 module(name = "cujpegxl_eval")
 
 # The build stamp reads this line (tools/workspace_status.sh).
-CUJPEGXL_COMMIT = "28fa38592357b27d19c7e2a89913bacc9ead6944"
+CUJPEGXL_COMMIT = "542834ff4c45769e8fb0ed6fc8667403b5b78175"
 
 bazel_dep(name = "cujpegxl")
 git_override(
@@ -18,6 +18,7 @@ git_override(
 )
 
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2", dev_dependency = True)
+
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.3")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 
@@ -41,7 +42,14 @@ cuda = use_extension("@rules_cuda//cuda:extensions.bzl", "toolchain")
 # GTX 1080 Ti: the last release that targets Pascal (sm_61).
 cuda.redist_json(
     name = "cuda_12_9_redist",
-    components = ["cccl", "cudart", "curand", "nvcc", "nvjpeg", "nvtx"],
+    components = [
+        "cccl",
+        "cudart",
+        "curand",
+        "nvcc",
+        "nvjpeg",
+        "nvtx",
+    ],
     platforms = ["linux-x86_64"],
     sha256 = "236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257",
     version = "12.9.2",
@@ -50,8 +58,18 @@ cuda.redist_json(
 # Jetson Orin Nano: JetPack 6.2.
 cuda.redist_json(
     name = "cuda_12_6_redist",
-    components = ["cccl", "cudart", "curand", "nvcc", "nvjpeg", "nvtx"],
-    platforms = ["linux-x86_64", "linux-aarch64"],
+    components = [
+        "cccl",
+        "cudart",
+        "curand",
+        "nvcc",
+        "nvjpeg",
+        "nvtx",
+    ],
+    platforms = [
+        "linux-x86_64",
+        "linux-aarch64",
+    ],
     sha256 = "9c598598457a6463eb92889080c16b2b9dc04150e501b8bfc1536d403ba70aaf",
     version = "12.6.3",
 )
@@ -59,7 +77,17 @@ cuda.redist_json(
 # RTX 5060.
 cuda.redist_json(
     name = "cuda_13_2_redist",
-    components = ["cccl", "crt", "cudart", "culibos", "curand", "nvcc", "nvjpeg", "nvtx", "nvvm"],
+    components = [
+        "cccl",
+        "crt",
+        "cudart",
+        "culibos",
+        "curand",
+        "nvcc",
+        "nvjpeg",
+        "nvtx",
+        "nvvm",
+    ],
     platforms = ["linux-x86_64"],
     sha256 = "a4cd46534f04a2be56e57a0300012b584276e8783333663ee56c9e8457a02783",
     version = "13.2.1",
