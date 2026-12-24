@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import io
 import itertools
 import json
@@ -223,17 +224,17 @@ class ScoringStageTest(StagesTest):
                 self.assertFalse(self._complete("uvg_v"))
 
 
-class TimedStagesTest(StagesTest):
+class RoundsTest(StagesTest):
 
     def setUp(self) -> None:
         super().setUp()
         self.proc_stat = self.root / "stat"
         self.proc_stat.write_text("cpu 0 0 0 1000 0 0 0 0 0 0\n")
 
-    def _time(self, count: int = 1, machine: str = rc.RTX_5060,
-              encoders: tuple[str, ...] = ("",)) -> list[str]:
+    def _time(self, count: int = 1, machine: str = rc.GTX_1080_TI,
+              encoders: tuple[str, ...] = ("",), name: str = "round_1") -> list[str]:
         """Run the first runs of a round of each encoder, by their names; returns the names."""
-        stage = experiment_stages.stages(machine, self.inputs)["round_1"]()
+        stage = experiment_stages.stages(machine, self.inputs)[name]()
         stage = dataclasses.replace(
             stage, runs=[run for encoder in encoders
                          for run in [run for run in stage.runs
@@ -242,9 +243,16 @@ class TimedStagesTest(StagesTest):
               contextlib.redirect_stdout(io.StringIO())):
             runner = run_stages.StageRunner(machine, self.inputs, None, Programs(self.tools),
                                             results, self.proc_stat, idle_timeout_seconds=0)
-            runner.check("round_1", stage)
-            runner.run("round_1", stage)
+            runner.check(name, stage)
+            runner.run(name, stage)
         return [run.name for run in stage.runs]
+
+
+class TimedStagesTest(RoundsTest):
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._use_machine(rc.GTX_1080_TI)
 
     def _disturb_once(self, code: str) -> None:
         marker = self.root / "disturbed"
@@ -258,11 +266,12 @@ class TimedStagesTest(StagesTest):
 
     def test_what_is_logged_depends_on_the_encoder_and_the_machine(self) -> None:
         light = {"timestamp", "temperature.gpu", "clocks_event_reasons.active"}
-        for machine in (rc.RTX_5060, rc.GTX_1080_TI):
+        encoders = ("libjxl", "gjxl", "cujpegxl", "nvjpeg")
+        for machine, encoders in ((rc.RTX_5060, (*encoders, "nvenc")), (rc.GTX_1080_TI, encoders)):
             with self.subTest(machine):
                 self.setUp()
                 self._use_machine(machine)
-                for name in self._time(1, machine, ("libjxl", "gjxl", "cujpegxl", "nvjpeg")):
+                for name in self._time(1, machine, encoders):
                     log = self.results / "round_1" / name / "nvidia_smi.csv"
                     columns = set(log.read_text().splitlines()[0].split(", "))
                     if machine == rc.RTX_5060 and name.startswith("libjxl"):
@@ -270,6 +279,7 @@ class TimedStagesTest(StagesTest):
                     else:
                         self.assertLess(light | {"clocks.current.sm", "clocks.current.video",
                                                  "power.draw"}, columns)
+                    self.assertEqual("utilization.encoder" in columns, name.startswith("nvenc"))
 
     def test_a_log_with_other_columns_is_refused_on_resume(self) -> None:
         [name] = self._time(1)
@@ -311,7 +321,7 @@ class TimedStagesTest(StagesTest):
                               ("nvidia-smi logged", {"not_logged": "temperature.gpu"})):
             with self.subTest(reason):
                 self.setUp()
-                testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, **state)
+                testing_programs.write_nvidia_smi(self.root / "bin", rc.GTX_1080_TI, **state)
                 self._set_hook("import time; time.sleep(0.3)")
                 with self.assertRaisesRegex(RunDisturbed, reason):
                     self._time()
@@ -319,7 +329,7 @@ class TimedStagesTest(StagesTest):
                 self.assertEqual(len(self._rejected_reasons()), 3)
 
     def test_a_run_with_a_silent_log_is_kept_apart_and_repeated(self) -> None:
-        testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, log_samples=1)
+        testing_programs.write_nvidia_smi(self.root / "bin", rc.GTX_1080_TI, log_samples=1)
         self._disturb_once("import time; time.sleep(3.2)")
         [name] = self._time()
         self.assertEqual(self._complete("round_1"), {name})
@@ -329,7 +339,7 @@ class TimedStagesTest(StagesTest):
     def test_a_busy_or_unreadable_gpu_prevents_a_run(self) -> None:
         for utilization in ("50", "[Unknown Error]"):
             with self.subTest(utilization):
-                testing_programs.write_nvidia_smi(self.root / "bin", rc.RTX_5060, utilization)
+                testing_programs.write_nvidia_smi(self.root / "bin", rc.GTX_1080_TI, utilization)
                 with self.assertRaisesRegex(ResultsError, "another program uses"):
                     self._time()
         self.assertFalse(self._complete("round_1"))
@@ -384,10 +394,10 @@ class TimedStagesTest(StagesTest):
 
     def test_files_are_not_saved_next_to_timed_runs(self) -> None:
         with timing_conditions.only_timed_runs():
-            status, output = self._run("clic_rgb")
+            status, output = self._run("uvg_f")
         self.assertEqual(status, 1)
         self.assertIn("another program does timed runs", output)
-        self.assertFalse(self._complete("clic_rgb"))
+        self.assertFalse(self._complete("uvg_f"))
 
     def test_a_failing_query_of_the_gpu_after_a_run_disturbs_it(self) -> None:
         gpu = self.root / "bin" / "gpu.json"
@@ -417,6 +427,92 @@ class TimedStagesTest(StagesTest):
         self._set_hook("encodes.pop()")
         with self.assertRaisesRegex(RunRejected, "whole passes"):
             self._time()
+
+
+class LockedClockTest(RoundsTest):
+
+    def _set_sm_clock(self, clock: str, machine: str = rc.RTX_5060) -> None:
+        testing_programs.write_nvidia_smi(self.root / "bin", machine, sm_clock=clock)
+
+    def _time_rtx_5060(self, *encoders: str, count: int = 1, name: str = "round_1") -> list[str]:
+        return self._time(count, rc.RTX_5060, encoders, name)
+
+    def _clock_checks(self) -> list[str]:
+        return sorted(path.name.partition(".")[0]
+                      for path in (self.results / "clock_checks").glob("*"))
+
+    def test_without_the_lock_no_run_starts_and_the_user_is_told_what_to_do(self) -> None:
+        self._set_sm_clock("1500 MHz")
+        runner = functools.partial(run_stages.StageRunner, proc_stat=self.proc_stat)
+        with mock.patch.object(run_stages, "StageRunner", runner):
+            status, output = self._run("round_1")
+        self.assertEqual(status, 1)
+        for text in ("not locked at 2700 MHz", "1500", "administrator",
+                     "nvidia-smi -lgc 2700,2700", "same arguments"):
+            self.assertIn(text, output)
+        self.assertFalse(self._complete("round_1"))
+        self.assertFalse(self._clock_checks())
+        [reason] = self._rejected_reasons()
+        self.assertIn("not locked", reason)
+
+    def test_the_lock_is_checked_at_every_start_and_in_every_round(self) -> None:
+        for count, name, checks in (
+                (1, "round_1", ["round_1"]),
+                # Nothing is missing.
+                (1, "round_1", ["round_1"]),
+                (2, "round_1", ["round_1", "round_1"]),
+                (1, "round_2", ["round_1", "round_1", "round_2"])):
+            self._time_rtx_5060("cujpegxl", count=count, name=name)
+            self.assertEqual(self._clock_checks(), checks)
+
+    def test_the_lock_and_the_clocks_are_recorded(self) -> None:
+        nvenc, other = self._time_rtx_5060("nvenc", "cujpegxl")
+        self.assertEqual(json.loads((self.results / "locked_clock.json").read_text()),
+                         {"set_mhz": 2700})
+        [check] = (self.results / "clock_checks").iterdir()
+        clocks = {"clocks.current.sm": [2692, 2692], "clocks.current.video": [2332, 2332]}
+        for directory, expected in ((check, clocks), (self.results / "round_1" / nvenc, clocks),
+                                    (self.results / "round_1" / other, None)):
+            with self.subTest(directory.name):
+                conditions = json.loads((directory / "conditions.json").read_text())
+                self.assertEqual(conditions.get("locked_clocks_mhz"), expected)
+
+    def test_a_lost_lock_ends_the_round_at_the_next_run_of_nvenc(self) -> None:
+        gpu = self.root / "bin" / "gpu.json"
+        # The log next to the encodes of the check has already started then.
+        self._set_hook(f"gpu_state = pathlib.Path({str(gpu)!r})\n"
+                       "gpu_state.write_text(gpu_state.read_text().replace('2692', '1500'))")
+        encoders = ("cujpegxl", "nvenc-hevc_preset=4_mode=inter", "nvenc-av1")
+        with self.assertRaisesRegex(timing_conditions.ClockNotLocked, "2700 MHz"):
+            self._time_rtx_5060(*encoders)
+        [complete] = self._complete("round_1")
+        self.assertTrue(complete.startswith("cujpegxl"))
+        [reason] = self._rejected_reasons()
+        self.assertIn("1500 to 1500 MHz", reason)
+
+        self._set_hook("")
+        self._set_sm_clock("2692 MHz")
+        names = self._time_rtx_5060(*encoders)
+        self.assertEqual(self._complete("round_1"), set(names))
+
+    def test_a_present_run_of_nvenc_without_the_lock_is_refused(self) -> None:
+        [name] = self._time_rtx_5060("nvenc")
+        log = self.results / "round_1" / name / "nvidia_smi.csv"
+        log.write_text(log.read_text().replace("2692 MHz", "1500 MHz"))
+        with self.assertRaisesRegex(ResultsError, "not a result of the stage.*not locked"):
+            self._time_rtx_5060("nvenc")
+
+    def test_only_timed_runs_on_the_rtx_5060_need_the_lock(self) -> None:
+        self._set_sm_clock("1500 MHz")
+        self.assertEqual(self._run("clic_rgb")[0], 0)
+
+        self._use_machine(rc.GTX_1080_TI)
+        self._set_sm_clock("1500 MHz", rc.GTX_1080_TI)
+        self.results = self.root / "other_results"
+        [name] = self._time()
+        self.assertEqual(self._complete("round_1"), {name})
+        self.assertFalse(self._clock_checks())
+        self.assertFalse((self.results / "locked_clock.json").exists())
 
 
 if __name__ == "__main__":

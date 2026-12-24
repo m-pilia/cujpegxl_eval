@@ -1,18 +1,20 @@
 # Copyright (c) 2026 Martino Pilia
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The conditions of timed runs on the machines without locked clocks.
+"""The conditions of timed runs on the GTX 1080 Ti and the RTX 5060.
 
 nvidia-smi logs the state of the GPU next to every run: always the temperature and the reasons
 for reduced clocks, and the clocks and the power where reading them does not slow down the run.
-A reduced clock does not invalidate a run, it is part of the result; another program that uses
-the machine after it does. This module uses the standard library only, so that it also works
+A reduced clock does not invalidate a run, it is part of the result. Another program that uses
+the machine after the run does, and so does a run of NVENC without the lock of the GPU clock on
+the machine that has one. This module uses the standard library only, so that it also works
 without Bazel.
 """
 
 from __future__ import annotations
 
 import contextlib
+import csv
 import errno
 import itertools
 import os
@@ -24,10 +26,10 @@ import socket
 import subprocess
 import threading
 import time
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 import run_configuration as rc
-from run_results import ResultsError, RunDisturbed
+from run_results import ResultsError, RunDisturbed, RunRejected
 
 GPU_LOG = "nvidia_smi.csv"
 
@@ -36,6 +38,10 @@ _LOG_START_TIMEOUT_SECONDS = 20
 
 _IDLE_SAMPLES = 3
 _IDLE_SAMPLE_INTERVAL_SECONDS = 0.25
+
+
+class ClockNotLocked(RunRejected):
+    """NVENC ran at other clocks than with the lock of the GPU clock."""
 
 
 def _nvidia_smi() -> str:
@@ -176,15 +182,44 @@ class ClockRate:
                 "are wrong by that much")
 
 
-def check_gpu_log(path: pathlib.Path, columns: Sequence[str]) -> None:
-    """RunDisturbed unless the log of a GpuLog has exactly `columns`, in every line."""
-    header, *lines = ([value.strip() for value in line.split(",")]
-                      for line in path.read_text().splitlines())
+def read_gpu_log(path: pathlib.Path, columns: Sequence[str]) -> list[dict[str, str]]:
+    """The samples of a GpuLog; RunDisturbed unless each has exactly `columns`."""
+    with path.open(newline="") as file:
+        header, *lines = csv.reader(file, skipinitialspace=True)
     # A column with a unit is called "power.draw [W]".
     if [name.partition(" ")[0] for name in header] != list(columns):
         raise RunDisturbed(f"nvidia-smi logged {', '.join(header)}, not {', '.join(columns)}")
     if any(len(line) != len(columns) for line in lines):
         raise RunDisturbed("the log of nvidia-smi has incomplete lines")
+    return [dict(zip(columns, line)) for line in lines]
+
+
+def _number(value: str) -> float | None:
+    """The number in "2692 MHz"; None for "[N/A]", which nvidia-smi sometimes has under WSL2."""
+    number = value.partition(" ")[0]
+    return float(number) if number.replace(".", "", 1).isdigit() else None
+
+
+def locked_clocks(samples: Sequence[Mapping[str, str]], lock: rc.ClockLock
+                  ) -> dict[str, tuple[float, float]]:
+    """The lowest and the highest value of each clock while NVENC ran.
+
+    ClockNotLocked if one is not as with the lock, RunDisturbed if the samples do not show it.
+    """
+    in_use = [sample for sample in samples if _number(sample[rc.NVENC_UTILIZATION])]
+    ranges = {}
+    for column, expected in lock.logged_mhz.items():
+        clocks = [clock for sample in in_use[lock.ignored_samples:]
+                  if (clock := _number(sample[column])) is not None]
+        if len(clocks) < lock.min_samples:
+            raise RunDisturbed(f"nvidia-smi logged {column} only {len(clocks)} times while NVENC "
+                               f"ran, not {lock.min_samples} times")
+        ranges[column] = (min(clocks), max(clocks))
+        if any(abs(clock / expected - 1) > lock.max_deviation for clock in clocks):
+            raise ClockNotLocked(
+                f"the GPU clock is not locked at {lock.set_mhz} MHz: {column} was "
+                f"{min(clocks):.0f} to {max(clocks):.0f} MHz while NVENC ran, not {expected}")
+    return ranges
 
 
 class GpuLog:
@@ -239,4 +274,3 @@ class GpuLog:
         gap = max(later - earlier for earlier, later in itertools.pairwise(times))
         if gap > _LARGEST_LOG_GAP_SECONDS:
             raise RunDisturbed(f"nvidia-smi logged nothing for {gap:.1f} s")
-        check_gpu_log(self._path, self._columns)

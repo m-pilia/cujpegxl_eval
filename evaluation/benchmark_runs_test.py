@@ -3,11 +3,9 @@
 
 from __future__ import annotations
 
-import dataclasses
 import pathlib
 import tempfile
 import unittest
-from unittest import mock
 
 import benchmark_runs
 import prepared_inputs
@@ -47,10 +45,9 @@ class BenchmarkRunsTest(unittest.TestCase):
         # of libjxl and gjxl; 4 rate settings; 2 resolutions. 7 efforts each of libjxl and gjxl
         # with the default heap; 2 resolutions.
         self.assertEqual(len(self._timed(rc.ORIN)), (4 + 2 + 1 + 7 + 7) * 4 * 2 + 2 * 7 * 2)
-        # NVENC with 2 codecs, 3 presets and 2 modes, in several runs.
-        nvenc_runs = rc.NVENC_ROUNDS // rc.ROUNDS
+        # NVENC with 2 codecs, 3 presets and 2 modes.
         self.assertEqual(len(self._timed(rc.RTX_5060)),
-                         (4 + 2 + 1 + 7 + 7 + nvenc_runs * 2 * 3 * 2) * 4 * 2 + 2 * 7 * 2)
+                         (4 + 2 + 1 + 7 + 7 + 2 * 3 * 2) * 4 * 2 + 2 * 7 * 2)
 
     def test_timed_options_of_each_codec(self) -> None:
         runs = self._timed(rc.GTX_1080_TI)
@@ -112,22 +109,6 @@ class BenchmarkRunsTest(unittest.TestCase):
                                              "--sequence-frames=120", "--sequence-warmup=30",
                                              "--min-warmup-seconds=10"))
         self.assertEqual(inter.frames.input_name, "uvg_v_2160p")
-
-    def test_the_rounds_repeat_only_nvenc_equally_often(self) -> None:
-        for further_runs in (0, 1, 2):
-            with mock.patch.object(rc, "NVENC_ROUNDS", (1 + further_runs) * rc.ROUNDS):
-                runs = self._timed(rc.RTX_5060)
-            first_runs = {name: run for name, run in runs.items() if "_run=" not in name}
-            self.assertEqual({name: run for name, run in runs.items() if name not in first_runs}, {
-                f"{name}_run={number}": dataclasses.replace(run, name=f"{name}_run={number}")
-                for name, run in first_runs.items() if name.startswith("nvenc")
-                for number in range(2, 2 + further_runs)})
-
-    def test_unequal_numbers_of_nvenc_runs_in_the_rounds_are_refused(self) -> None:
-        for count in (rc.ROUNDS - 1, 2 * rc.ROUNDS + 2):
-            with (mock.patch.object(rc, "NVENC_ROUNDS", count),
-                  self.assertRaisesRegex(ValueError, f"{count} runs of NVENC")):
-                self._timed(rc.RTX_5060)
 
     def test_videos_have_one_curve_per_encoder_and_sequence(self) -> None:
         frames = prepared_inputs.load_frames(self.inputs, "uvg_v_2160p", "nv12")

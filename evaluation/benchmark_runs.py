@@ -20,7 +20,6 @@ import prepared_inputs
 import run_configuration as rc
 
 _RGB_CODECS = ("libjxl", "gjxl")
-_NVENC_CODECS = ("nvenc-hevc", "nvenc-av1")
 
 # Stands for the pipeline depth that follows from the results of `depth_selection_runs`.
 CHOSEN_PIPELINE_DEPTH = "chosen"
@@ -119,12 +118,12 @@ def video_encoders() -> list[Encoder]:
             *(encoder for mode in rc.NVENC_MODES for encoder in _nvenc_encoders(mode)),
             *(Encoder(codec, {"preset": rc.NVENC_SPATIAL_AQ_PRESET,
                               "mode": rc.NVENC_SPATIAL_AQ_MODE, "spatial-aq": True})
-              for codec in _NVENC_CODECS)]
+              for codec in rc.NVENC_CODECS)]
 
 
 def _nvenc_encoders(mode: str) -> list[Encoder]:
     return [Encoder(codec, {"preset": preset, "mode": mode})
-            for codec in _NVENC_CODECS for preset in rc.NVENC_PRESETS]
+            for codec in rc.NVENC_CODECS for preset in rc.NVENC_PRESETS]
 
 
 def video_runs(encoder: Encoder, frames: prepared_inputs.Frames) -> list[Run]:
@@ -162,12 +161,6 @@ def _timed_encoders(machine: str) -> list[Encoder]:
     ]
 
 
-def _repeated(run: Run, count: int) -> list[Run]:
-    """`count` runs that differ in their names only."""
-    return [run, *(dataclasses.replace(run, name=f"{run.name}_run={number}")
-                   for number in range(2, count + 1))]
-
-
 def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
     """The runs of one round: single-frame speed of all codecs, and cujpegxl's throughput."""
     runs = []
@@ -188,12 +181,15 @@ def timed_runs(machine: str, inputs_dir: pathlib.Path) -> list[Run]:
             runs += [_run(encoder, rate_setting, videos, length)
                      for encoder in _nvenc_encoders("inter")
                      for rate_setting in encoder.ladder.timed_settings]
-    nvenc_runs_per_round, remainder = divmod(rc.NVENC_ROUNDS, rc.ROUNDS)
-    if remainder:
-        raise ValueError(f"{rc.NVENC_ROUNDS} runs of NVENC do not fit equally into "
-                         f"{rc.ROUNDS} rounds")
-    return [repetition for run in runs for repetition in _repeated(
-        run, nvenc_runs_per_round if run.encoder.codec in _NVENC_CODECS else 1)]
+    return runs
+
+
+def clock_check_run(inputs_dir: pathlib.Path, length: rc.TimedRun) -> Run:
+    """Encodes with NVENC that show whether the GPU clock is locked."""
+    encoder = Encoder("nvenc-av1", {"preset": 1, "mode": "intra"})
+    frames = prepared_inputs.load_frames(inputs_dir, "uvg_f_2160p", encoder.frame_format)
+    return _run(encoder, encoder.ladder.by_distance[1.0], frames,
+                _length_options(length, len(frames.files)))
 
 
 def _real_time_run(inputs_dir: pathlib.Path, target: rc.RealTimeTarget, video_or_noise: str,
@@ -227,10 +223,11 @@ def real_time_runs(inputs_dir: pathlib.Path, target: rc.RealTimeTarget) -> list[
         return _real_time_run(inputs_dir, target, video_or_noise, distance, settings)
 
     chosen_depth = {"pipeline-depth": CHOSEN_PIPELINE_DEPTH}
-    at_chosen_depth = run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE, chosen_depth)
+    repeated = run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE, chosen_depth)
     return [*depth_selection_runs(inputs_dir, target).values(),
             # The run that the depth was chosen from is the first one.
-            *_repeated(at_chosen_depth, target.runs_at_chosen_depth)[1:],
+            *(dataclasses.replace(repeated, name=f"{repeated.name}_run={number}")
+              for number in range(2, target.runs_at_chosen_depth + 1)),
             *(run(video_or_noise, distance, chosen_depth)
               for video_or_noise, distance in rc.REAL_TIME_FURTHER_SETTINGS),
             run(rc.REAL_TIME_INPUT, rc.REAL_TIME_DISTANCE,

@@ -88,9 +88,13 @@ if "loop" not in options:
     sys.exit()
 fields = [field for field in fields if field != state["not_logged"]]
 print_line(fields)
-for _ in range(state["log_samples"]):
-    print_line([state["values"].get(field, "0") for field in fields])
+line = ", ".join(state["values"].get(field, "0") for field in fields)
+# At once, so that also the log of a run without duration has them.
+at_once = min(state["log_samples"], 10)
+print("\\n".join([line] * at_once), end="\\n" * bool(at_once), flush=True)
+for _ in range(state["log_samples"] - at_once):
     time.sleep(0.05)
+    print(line, flush=True)
 if state["log_ends"]:
     sys.exit()
 time.sleep(60)
@@ -122,12 +126,15 @@ def write_tools(tools: pathlib.Path, machine: str) -> None:
 
 def write_nvidia_smi(directory: pathlib.Path, machine: str, utilization: str = "0",
                      log_samples: int = 1000, log_ends: bool = False,
-                     not_logged: str = "") -> None:
+                     not_logged: str = "", sm_clock: str = "2692 MHz") -> None:
     """When it logs, it is silent after `log_samples`, or ends if `log_ends`.
 
-    The column `not_logged` is missing in its log.
+    The column `not_logged` is missing in its log. The other clocks are those of an RTX 5060
+    that runs NVENC with a locked clock.
     """
     _write_program(directory / "nvidia-smi", _NVIDIA_SMI)
     (directory / "gpu.json").write_text(json.dumps({
-        "values": {"name": rc.GPU_NAMES[machine], "utilization.gpu": utilization},
+        "values": {"name": rc.GPU_NAMES[machine], "utilization.gpu": utilization,
+                   "clocks.current.sm": sm_clock, "clocks.current.video": "2332 MHz",
+                   "utilization.encoder": "66 %"},
         "log_samples": log_samples, "log_ends": log_ends, "not_logged": not_logged}))

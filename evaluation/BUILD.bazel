@@ -229,6 +229,7 @@ py_test(
     size = "small",
     srcs = ["timing_conditions_test.py"],
     deps = [
+        ":run_configuration",
         ":run_results",
         ":timing_conditions",
     ],

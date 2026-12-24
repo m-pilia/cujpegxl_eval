@@ -17,6 +17,11 @@ interruption, start the same stages again. A run that failed is kept in RESULTS/
 the reason, and ends the program. A timed run whose measurement conditions were violated is kept
 there too, and repeated. Exit status 3 means that the disk is too full.
 
+The GPU clock of the RTX 5060 must be locked for the timed runs, which only the user can do. The
+program encodes with NVENC before every round to see whether it is, keeps these encodes in
+RESULTS/clock_checks like a timed run, and ends if the clock is not locked. It also ends when a
+timed run of NVENC shows that the lock is gone.
+
 The results of a directory all come from the same programs, the same machine in the same state,
 and the same inputs and settings; the program refuses to add others. It changes no setting of
 the machine. It uses the standard library only, so that it also works without Bazel.
@@ -50,6 +55,11 @@ from run_results import ResultsError, RunDisturbed, RunDocument, RunRejected
 
 _STATUS_DISK_FULL = 3
 _RESERVED_BYTES = 5 * 1024**3
+
+_HOW_TO_LOCK = """Lock the clock, as this program cannot do it:
+  1. Connect the power adapter and select the Performance mode (Fn+Q).
+  2. In a PowerShell on Windows that runs as administrator: nvidia-smi -lgc {mhz},{mhz}
+  3. Start this program again with the same arguments. It continues with the first missing run."""
 
 # The load that a run caused itself can still be reported for a moment after it.
 _IDLE_AFTER_RUN_SECONDS = 10
@@ -156,14 +166,22 @@ class StageRunner:
                 else:
                     run_results.read_run(result, runs[0], stage, self.machine)
                 if stage.kind is Kind.TIMED:
-                    timing_conditions.check_gpu_log(result / timing_conditions.GPU_LOG,
-                                                    self._gpu_log_columns(runs[0]))
+                    self._check_gpu_log(result, runs[0])
             except RunRejected as error:
                 raise ResultsError(f"{result} is not a result of the stage as it is now: {error}"
                                    ) from error
 
     def _gpu_log_columns(self, run: benchmark_runs.Run) -> tuple[str, ...]:
         return rc.nvidia_smi_columns(run.encoder.codec, self.machine)
+
+    def _check_gpu_log(self, directory: pathlib.Path, run: benchmark_runs.Run) -> dict:
+        """What the log of a run shows about the lock of the GPU clock; RunRejected if wrong."""
+        samples = timing_conditions.read_gpu_log(directory / timing_conditions.GPU_LOG,
+                                                 self._gpu_log_columns(run))
+        lock = rc.CLOCK_LOCKS.get(self.machine)
+        if lock is None or run.encoder.codec not in rc.NVENC_CODECS:
+            return {}
+        return {"locked_clocks_mhz": timing_conditions.locked_clocks(samples, lock)}
 
     def _encode(self, run: benchmark_runs.Run, stage: Stage, work: pathlib.Path) -> RunDocument:
         log = work / "program.log"
@@ -190,7 +208,7 @@ class StageRunner:
         if clock.describe_error():
             raise ResultsError(clock.describe_error())
 
-    def _time(self, run: benchmark_runs.Run, stage: Stage, result: str) -> None:
+    def _time_once(self, run: benchmark_runs.Run, stage: Stage, result: str) -> None:
         state = timing_conditions.machine_state()
         self.results.require_same("machine_state", state)
         # Written data must not reach the disk only during the run.
@@ -200,8 +218,8 @@ class StageRunner:
             with timing_conditions.GpuLog(work / timing_conditions.GPU_LOG,
                                           self._gpu_log_columns(run)):
                 self._encode(run, stage, work)
-            (work / "conditions.json").write_text(
-                json.dumps({"clock_rate_error": clock.error()}) + "\n")
+            (work / "conditions.json").write_text(json.dumps(
+                {"clock_rate_error": clock.error(), **self._check_gpu_log(work, run)}) + "\n")
             if clock.describe_error():
                 raise RunDisturbed(clock.describe_error())
             state_after = timing_conditions.machine_state()
@@ -211,20 +229,32 @@ class StageRunner:
             if not timing_conditions.wait_until_idle(_IDLE_AFTER_RUN_SECONDS, self.proc_stat):
                 raise RunDisturbed("another program uses the CPU or the GPU after the run")
 
-    def _time_all(self, stage: Stage, missing: dict[str, benchmark_runs.Run]) -> None:
+    def _time(self, run: benchmark_runs.Run, stage: Stage, result: str) -> None:
+        for attempt in range(1, _ATTEMPTS + 1):
+            try:
+                self._time_once(run, stage, result)
+                break
+            except RunDisturbed as error:
+                if attempt == _ATTEMPTS:
+                    raise
+                _log(f"attempt {attempt} was disturbed: {error}")
+                self._require_idle_machine()
+
+    def _require_locked_clock(self, name: str, stage: Stage, lock: rc.ClockLock) -> None:
+        self.results.require_same("locked_clock", {"set_mhz": lock.set_mhz})
+        _log(f"checking that the GPU clock is locked at {lock.set_mhz} MHz")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self._time(benchmark_runs.clock_check_run(self.inputs, lock.check), stage,
+                   f"clock_checks/{name}.{now:%Y%m%dT%H%M%S.%fZ}")
+
+    def _time_all(self, name: str, stage: Stage, missing: dict[str, benchmark_runs.Run]) -> None:
         # Between two runs, the check after the first one also holds for the second.
         self._require_idle_machine()
+        if self.machine in rc.CLOCK_LOCKS:
+            self._require_locked_clock(name, stage, rc.CLOCK_LOCKS[self.machine])
         for index, (result, run) in enumerate(missing.items(), 1):
-            for attempt in range(1, _ATTEMPTS + 1):
-                _log(f"{result}, {index}/{len(missing)} missing runs, attempt {attempt}")
-                try:
-                    self._time(run, stage, result)
-                    break
-                except RunDisturbed as error:
-                    if attempt == _ATTEMPTS:
-                        raise
-                    _log(f"disturbed: {error}")
-                    self._require_idle_machine()
+            _log(f"{result}, {index}/{len(missing)} missing runs")
+            self._time(run, stage, result)
 
     def _require_space(self, runs: Sequence[benchmark_runs.Run]) -> None:
         # A bitstream is smaller than its uncompressed frame.
@@ -288,7 +318,7 @@ class StageRunner:
         if stage.kind is Kind.TIMED:
             if missing:
                 with timing_conditions.only_timed_runs():
-                    self._time_all(stage, missing)
+                    self._time_all(name, stage, missing)
         else:
             timing_conditions.require_no_timed_runs()
             if stage.kind is Kind.SAVING:
@@ -337,6 +367,9 @@ def main(argv: list[str] | None = None) -> int:
     except DiskFull as error:
         _log(f"error: {error}")
         return _STATUS_DISK_FULL
+    except timing_conditions.ClockNotLocked as error:
+        _log(f"error: {error}\n{_HOW_TO_LOCK.format(mhz=rc.CLOCK_LOCKS[machine].set_mhz)}")
+        return 1
     except (OSError, ValueError, ProgramError, ResultsError, RunRejected) as error:
         _log(f"error: {error}")
         return 1

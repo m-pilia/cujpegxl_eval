@@ -121,6 +121,7 @@ TIMED_NVJPEG_HUFFMAN = ("optimized", "default")
 
 # The GTX 1080 Ti has no AV1 encoder, and the Orin Nano has no NVENC.
 NVENC_MACHINES = (RTX_5060,)
+NVENC_CODECS = ("nvenc-hevc", "nvenc-av1")
 NVENC_PRESETS = (1, 4, 7)
 NVENC_MODES = ("intra", "inter")
 # Compression only, with the ladder of constant QP without adaptive quantization.
@@ -130,12 +131,8 @@ NVENC_SPATIAL_AQ_MODE = "intra"
 
 # Timing.
 
-# Every round runs each configuration once, except those of NVENC, always in a new process and in
-# shuffled order.
+# Every round runs each configuration once, in a new process and in shuffled order.
 ROUNDS = 5
-# The times of NVENC differ more between runs, so each of its configurations is run this often in
-# total: a multiple of ROUNDS, with equally many runs in every round.
-NVENC_ROUNDS = 10
 SHUFFLE_SEED = 0
 
 SINGLE_FRAME_PIPELINE_DEPTH = 1
@@ -162,7 +159,7 @@ def timed_run(codec: str, machine: str) -> TimedRun:
     if codec == "libjxl":
         return _ONE_PASS_EACH
     if codec == "gjxl":
-        # Unlocked GPU clocks need time to settle; the Orin's are locked.
+        # The Orin's GPU clock is always at its locked value; elsewhere it has to rise and settle.
         return (_ONE_PASS_EACH if machine == ORIN
                 else TimedRun(untimed_seconds=10, timed_seconds=0))
     return _LONG_RUN
@@ -229,6 +226,7 @@ _LOGGED_ALSO = ("clocks.current.sm", "clocks.current.memory", "clocks.current.vi
                 # A laptop lowers this limit while the CPU needs the power.
                 "enforced.power.limit",
                 "utilization.gpu", "memory.used")
+NVENC_UTILIZATION = "utilization.encoder"
 
 
 def nvidia_smi_columns(codec: str, machine: str) -> tuple[str, ...]:
@@ -236,7 +234,42 @@ def nvidia_smi_columns(codec: str, machine: str) -> tuple[str, ...]:
     # Reading clocks or power of the laptop's GPU slows down libjxl, which does not use the GPU.
     if codec == "libjxl" and machine == RTX_5060:
         return _ALWAYS_LOGGED
+    if codec in NVENC_CODECS:
+        return (*_ALWAYS_LOGGED, *_LOGGED_ALSO, NVENC_UTILIZATION)
     return (*_ALWAYS_LOGGED, *_LOGGED_ALSO)
+
+
+@dataclasses.dataclass(frozen=True)
+class ClockLock:
+    """A lock of the GPU clock that is set by hand and whose value cannot be read back.
+
+    It shows only in the clocks that nvidia-smi logs while NVENC runs, which leaves the rest of
+    the GPU almost idle: without the lock, they have other values and mostly keep changing.
+    """
+
+    set_mhz: int
+    # Columns of the log of nvidia-smi, and what they show with the lock.
+    logged_mhz: Mapping[str, int]
+    # Largest relative difference of any sample that counts.
+    max_deviation: float
+    # Only samples in which the video encoder is in use count, without the first ones: the clock
+    # takes about a second to rise, and before it does, nvidia-smi can log impossible values.
+    ignored_samples: int
+    min_samples: int
+    # Encodes that show the lock before a round.
+    check: TimedRun
+
+
+# With the lock, the log shows the step of the clock table below 2700 and a video clock of 2325 to
+# 2340 MHz. Without it, the clock of the GPU mostly keeps changing between 400 and 2400 MHz while
+# NVENC runs, but it has also stayed at 2797 MHz for a whole check.
+CLOCK_LOCKS = {
+    RTX_5060: ClockLock(
+        set_mhz=2700,
+        logged_mhz={"clocks.current.sm": 2692, "clocks.current.video": 2332},
+        max_deviation=0.01, ignored_samples=3, min_samples=5,
+        check=TimedRun(untimed_seconds=10, timed_seconds=0)),
+}
 
 
 TEGRASTATS_INTERVAL_MS = 250
@@ -246,7 +279,7 @@ ORIN_POWER_MODE = "15W"
 ORIN_CPU_CLOCK_KHZ = 1510400
 ORIN_GPU_CLOCK_HZ = 624750000
 
-# The machines without locked clocks count as idle before and after a timed run if other programs
+# The GTX 1080 Ti and the RTX 5060 count as idle before and after a timed run if other programs
 # use at most this share of the CPU time of all cores, and this utilization of the GPU, in
 # percent. Programs that belong to the system always run, and on the GTX 1080 Ti also the
 # desktop, which it displays. The CPU share is below one hardware thread of 16.
