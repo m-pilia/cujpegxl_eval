@@ -4,7 +4,7 @@
 module(name = "cujpegxl_eval")
 
 # The build stamp reads this line (tools/workspace_status.sh).
-CUJPEGXL_COMMIT = "542834ff4c45769e8fb0ed6fc8667403b5b78175"
+CUJPEGXL_COMMIT = "5ef99141e310ad2096394fb917b7cb3c13c38427"
 
 bazel_dep(name = "cujpegxl")
 git_override(

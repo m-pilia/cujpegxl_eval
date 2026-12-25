@@ -77,29 +77,29 @@ def _bd_rate_header() -> list[str]:
     return [f"BD-rate, {tested} (\\%) [95\\% CI]", *(f"{metric} (\\%)" for metric in others)]
 
 
-def _curves(comparison: Comparison) -> list[str]:
-    return list(dict.fromkeys(rate.curve for rate in comparison.rates))
-
-
 def bd_rates(comparison: Comparison) -> str:
-    """In percent; in parentheses the number of images or sequences if some have no value."""
+    """In percent; in parentheses the number of images or sequences if some have no value.
+
+    A dagger marks codecs that can be said to compress better or worse than cujpegxl.
+    """
     metrics = list(names.METRICS)
     tested, *others = _bd_rate_header()
     return latex(
         ["Codec", tested, "Adjusted $p$", *others,
          *(f"{names.METRICS['ssimulacra2']}, {window} (\\%)" for window in _WINDOWS.values())],
-        [[names.codec(curve), _bd_rate(comparison, curve, "ssimulacra2", FULL),
+        [[names.codec(curve) + (r"$^\dagger$" if comparison.better_encoder(curve) else ""),
+          _bd_rate(comparison, curve, "ssimulacra2", FULL),
           _p_value(comparison.rate(curve).adjusted_p_value),
           *(_bd_rate(comparison, curve, metric, FULL) for metric in metrics[1:]),
           *(_bd_rate(comparison, curve, "ssimulacra2", window) for window in _WINDOWS)]
-         for curve in _curves(comparison)])
+         for curve in comparison.curve_names()])
 
 
 def bd_rate_spread(comparisons: dict[str, Comparison]) -> str:
     """Of SSIMULACRA2 over the images or sequences."""
     rows = []
     for name, comparison in comparisons.items():
-        for curve in _curves(comparison):
+        for curve in comparison.curve_names():
             rate = comparison.rate(curve)
             summary = rate.summary
             rows.append([name, names.codec(curve), summary.n, summary.missing,
@@ -164,7 +164,7 @@ def timed_settings(rows: Sequence[dict]) -> str:
 
 def gpu_codecs(rows: Sequence[dict], videos: Comparison) -> str:
     """Single-frame speed at 2160p, and BD-rates in percent on the video sequences."""
-    compared = _curves(videos)
+    compared = videos.curve_names()
 
     def rates(row: dict) -> Iterable[str]:
         if row["codec"] == ANCHOR:

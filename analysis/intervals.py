@@ -9,10 +9,12 @@ import math
 from typing import NamedTuple, Sequence
 
 import numpy as np
-from bd_rate import BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED, CONFIDENCE
+from bd_rate import CONFIDENCE
 from scipy.stats import t
 
 
+_BOOTSTRAP_RESAMPLES = 10_000
+_BOOTSTRAP_SEED = 0
 # Limits the memory that the bootstrap takes.
 _RESAMPLES_AT_ONCE = 100
 
@@ -60,10 +62,10 @@ def percentile_intervals(values: np.ndarray, blocks: np.ndarray, shares: Sequenc
         return [Interval(float(value), None, None) for value in percentiles]
     ordered_blocks = blocks[order]
     # How often each resample contains each block.
-    drawn = np.random.default_rng(BOOTSTRAP_SEED).multinomial(
-        len(names), np.full(len(names), 1 / len(names)), size=BOOTSTRAP_RESAMPLES)
+    drawn = np.random.default_rng(_BOOTSTRAP_SEED).multinomial(
+        len(names), np.full(len(names), 1 / len(names)), size=_BOOTSTRAP_RESAMPLES)
     resampled = []
-    for part in np.array_split(drawn, BOOTSTRAP_RESAMPLES // _RESAMPLES_AT_ONCE):
+    for part in np.array_split(drawn, _BOOTSTRAP_RESAMPLES // _RESAMPLES_AT_ONCE):
         up_to = np.cumsum(part[:, ordered_blocks], axis=1, dtype=np.int32)
         resampled += [ordered[np.searchsorted(row, _ranks(shares, row[-1]), side="right")]
                       for row in up_to]

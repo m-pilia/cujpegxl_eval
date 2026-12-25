@@ -21,6 +21,8 @@ from PIL import Image, ImageCms
 ANCHOR = "cujpegxl"
 # The windows of a BD-rate are above and below the quality at this setting of the anchor.
 SPLIT = "d=1.6"
+# One encoder compresses better, without naming a metric, only if it does by all of these.
+_METRICS_OF_CLAIM = ("ssimulacra2", "ms_ssim", "psnr", "psnr_y")
 
 _OPERATIONS = pathlib.Path(__file__).with_name("ablation_operations.json")
 
@@ -38,8 +40,24 @@ class Comparison:
                   if (rate.curve, rate.metric, rate.window) == (curve, metric, window)]
         return rate
 
+    def curve_names(self) -> list[str]:
+        return list(dict.fromkeys(rate.curve for rate in self.rates))
+
+    def better_encoder(self, curve: str) -> str | None:
+        """`curve` or cujpegxl; None if neither can be said to compress better."""
+        summaries = [self.rate(curve, metric).summary for metric in _METRICS_OF_CLAIM]
+        if any(summary.ci_low is None for summary in summaries):
+            return None
+        if all(summary.ci_low > 0 for summary in summaries):
+            return ANCHOR
+        if all(summary.ci_high < 0 for summary in summaries):
+            return curve
+        return None
+
     def to_json(self) -> dict:
         return {"bd_rates": [rate.to_json() for rate in self.rates],
+                "better_encoder": {curve: self.better_encoder(curve)
+                                   for curve in self.curve_names()},
                 "points": {name: mean_points(records) for name, records in self.curves.items()}}
 
 

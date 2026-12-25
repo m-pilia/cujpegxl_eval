@@ -71,7 +71,9 @@ class AnalyzeResultsTest(unittest.TestCase):
         self.assertIsNone(without_adobe_rgb["adjusted_p_value"])
         for name in ("rate_distortion_clic", "rate_distortion_jpeg_ai"):
             self.assertTrue((self.root / "output" / "figures" / f"{name}.eps").exists())
-        self.assertIn("libjxl e3 & $-$20.0", (
+        self.assertEqual((numbers["clic"]["better_encoder"]["libjxl e3"],
+                          numbers["clic"]["better_encoder"]["nvjpeg"]), ("libjxl e3", "cujpegxl"))
+        self.assertIn(r"libjxl e3$^\dagger$ & $-$20.0", (
             self.root / "output" / "tables" / "bd_rate_jpeg_ai.tex").read_text())
 
     def test_speed_and_videos(self) -> None:

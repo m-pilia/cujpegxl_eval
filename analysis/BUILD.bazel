@@ -44,6 +44,16 @@ py_binary(
     deps = [":analyze_results_lib"],
 )
 
+py_test(
+    name = "compression_test",
+    size = "small",
+    srcs = ["compression_test.py"],
+    deps = [
+        ":analyze_results_lib",
+        "@cujpegxl//tools/quality_benchmark:rd_curves",
+    ],
+)
+
 py_library(
     name = "intervals",
     srcs = ["intervals.py"],

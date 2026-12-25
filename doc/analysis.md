@@ -23,6 +23,8 @@ It writes to `$OUTPUT`:
 - Codecs without a distance are timed, and shown in the figures, at the setting whose quality is similar to that of cujpegxl at the distance. For NVENC in inter mode it is only roughly similar, as the settings were chosen in intra mode.
 - In `timed_settings_*.tex`, the quality of nvJPEG, nvJPEG2000 and NVENC is that of the video sequences on the RTX 5060; the file sizes are those of the timed encodes.
 - Latencies in real time are those of the encoded frames, without the dropped ones.
+- The confidence intervals of the BD-rates are t intervals over the images or sequences. They are computed on the logarithms of the rate ratios and then converted to percent.
+- In `bd_rate_*.tex`, except `spread`, `†` after a codec means that one encoder compresses better, without naming a metric: the BD-rates of SSIMULACRA2, MS-SSIM, PSNR and PSNR-Y over the whole range have the same sign, and none of their confidence intervals contains zero. The sign tells which one: cujpegxl if it is positive. `better_encoder` in `results.json` names it for every codec, or is `null` if no such claim is possible.
 - The p-values are of the Wilcoxon signed-rank test, with Holm's correction over all tests of an experiment.
 - In `results.json`, an interval is a list of the value, the lower and the upper bound.
 
