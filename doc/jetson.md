@@ -18,7 +18,7 @@ The Jetson needs only JetPack. Select the 15 W power mode with `nvpmodel`, lock 
 ```sh
 setsid ./run_orin_stages.sh $MANIFEST $BUILDS $INPUTS $RESULTS \
     clic jpeg_ai uvg_f comparison round_{1..5} \
-    real_time_{2160p_30fps,1080p_60fps,1080p_120fps} \
+    real_time_{2160p_30fps,2160p_60fps,1080p_60fps,1080p_120fps} \
     ablation_{A2,A3,A4,A5,A6,A6b,A7,A9,A14a,A14b} \
     < /dev/null >> run.log 2>&1 &
 ```

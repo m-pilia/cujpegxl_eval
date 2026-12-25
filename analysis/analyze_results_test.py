@@ -147,7 +147,7 @@ class AnalyzeResultsTest(unittest.TestCase):
         numbers = self.numbers("real_time", "ablation")
         self.assertAlmostEqual(
             self.rate(numbers["ablation"], "A9")["summary"]["mean"], -1)
-        target = numbers["real_time"][2]
+        target = numbers["real_time"][3]
         self.assertEqual((target["fps"], target["pipeline_depth"], target["sustained"],
                           target["repeated_runs"]["runs"]), (120, 1, True, 3))
         [run, *_] = target["runs"]

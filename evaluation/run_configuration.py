@@ -196,6 +196,7 @@ class RealTimeTarget:
 
 REAL_TIME_TARGETS = (
     RealTimeTarget("2160p", 30),
+    RealTimeTarget("2160p", 60),
     RealTimeTarget("1080p", 60),
     # Repeated, as a latency close to the frame period makes the number of late frames vary.
     RealTimeTarget("1080p", 120, runs_at_chosen_depth=3),

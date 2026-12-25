@@ -78,6 +78,7 @@ class ExperimentStagesTest(unittest.TestCase):
                           for name, stage in stages.items()
                           if stage.kind is experiment_stages.Kind.REAL_TIME},
                          {(rc.ORIN, "real_time_2160p_30fps"): 7,
+                          (rc.ORIN, "real_time_2160p_60fps"): 7,
                           (rc.ORIN, "real_time_1080p_60fps"): 7,
                           (rc.ORIN, "real_time_1080p_120fps"): 9})
 
