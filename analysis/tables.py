@@ -17,6 +17,17 @@ _NONE = "--"
 # Better quality is a lower distance.
 _WINDOWS = {ABOVE: "$d<1.6$", BELOW: "$d>1.6$"}
 
+# The curves of the condensed tables. Efforts and presets left out are close to one that is shown.
+_CONDENSED_STILL_IMAGE_CURVES = (
+    "nvjpeg", "nvjpeg2000", *(f"libjxl e{effort}" for effort in (1, 3, 5, 7, 9)),
+    *(f"gjxl e{effort}" for effort in (1, 5, 7, 9)))
+_CONDENSED_VIDEO_CURVES = (
+    "nvjpeg", "nvjpeg2000", *(f"{codec} p{preset} {mode}" for mode in rc.NVENC_MODES
+                              for codec in rc.NVENC_CODECS for preset in (1, 7)))
+_CONDENSED_SPEED_CURVES = (
+    ANCHOR, *(f"libjxl e{effort}" for effort in (1, 3, 7)),
+    *(f"gjxl e{effort}" for effort in (1, 7)), *_CONDENSED_VIDEO_CURVES)
+
 
 def _escape(text: str) -> str:
     return text.replace("%", r"\%").replace("_", r"\_")
@@ -51,8 +62,8 @@ def _with_interval(interval: Interval | None, number: Callable[[float], str] = _
     return f"{number(interval.value)} [{number(interval.low)}, {number(interval.high)}]"
 
 
-def _signed(value: float) -> str:
-    return f"$+${_number(value)}" if value > 0 else _number(value)
+def _signed(value: float, digits: int = 1) -> str:
+    return f"$+${_number(value, digits)}" if value > 0 else _number(value, digits)
 
 
 def _p_value(value: float | None) -> str:
@@ -61,15 +72,19 @@ def _p_value(value: float | None) -> str:
     return "$<$0.001" if value < 0.001 else f"{value:.3f}"
 
 
-def _bd_rate(comparison: Comparison, curve: str, metric: str, window: str) -> str:
+def _bd_rate(comparison: Comparison, curve: str, metric: str, window: str,
+             digits: int = 1) -> str:
+    def number(value: float) -> str:
+        return _signed(value, digits)
+
     summary = comparison.rate(curve, metric, window).summary
     missing = f" ({summary.n})" if summary.missing else ""
     if summary.mean is None:
         return _NONE
     if metric == "ssimulacra2" and window == FULL:
         return _with_interval(Interval(summary.mean, summary.ci_low, summary.ci_high),
-                              _signed) + missing
-    return _signed(summary.mean) + missing
+                              number) + missing
+    return number(summary.mean) + missing
 
 
 def _bd_rate_header() -> list[str]:
@@ -268,3 +283,119 @@ def cpu_clusters(rows: Sequence[dict]) -> str:
                  [[_escape(row["encoder"]), row["resolution"], f"{row['distance']:g}",
                    row["cluster"], row["rounds"], _time(row["time_ms"])] for row in rows],
                  text_columns=(0, 1))
+
+
+def _group_title(title: str, columns: int, first: bool) -> list[str]:
+    """A row above the rows of a group, with a rule between groups."""
+    return [("" if first else "\\midrule\n") + f"\\multicolumn{{{columns}}}{{l}}{{{title}}}"]
+
+
+def _condensed_bd_rate_rows(comparison: Comparison, curves: Iterable[str]) -> list[list[str]]:
+    return [[names.codec(curve) + (r"$^\dagger$" if comparison.better_encoder(curve) else ""),
+             *(_bd_rate(comparison, curve, metric, FULL) for metric in names.METRICS)]
+            for curve in curves]
+
+
+def condensed_still_images(comparisons: dict[str, Comparison]) -> str:
+    """As `bd_rates`, of selected codecs, with a group of rows for each input."""
+    header = ["Codec", *_bd_rate_header()]
+    rows = []
+    for name, comparison in comparisons.items():
+        rows += [_group_title(names.INPUTS[name], len(header), first=not rows),
+                 *_condensed_bd_rate_rows(comparison, _CONDENSED_STILL_IMAGE_CURVES)]
+    return latex(header, rows)
+
+
+def condensed_videos(comparison: Comparison) -> str:
+    """As `bd_rates`, of selected codecs."""
+    return latex(["Codec", *_bd_rate_header()],
+                 _condensed_bd_rate_rows(comparison, _CONDENSED_VIDEO_CURVES))
+
+
+def condensed_speed(rows_by_machine: dict[str, Sequence[dict]], timed_frames: Comparison,
+                    videos: Comparison) -> str:
+    """Single-frame time at 2160p on all machines, and the speedup of cujpegxl over the codec.
+
+    The BD-rates are of SSIMULACRA2 on the timed frames; those with an asterisk are on the video
+    sequences.
+    """
+    rows = {(machine, row["codec"]): row for machine, of_machine in rows_by_machine.items()
+            for row in of_machine if row["resolution"] == rc.RESOLUTIONS[0]
+            and row["heap"] != rc.DEFAULT_HEAP and row["huffman"] != "default"}
+
+    def rate(curve: str) -> str:
+        if curve == ANCHOR:
+            return _number(0)
+        on_timed_frames = curve in timed_frames.curve_names()
+        summary = (timed_frames if on_timed_frames else videos).rate(curve).summary
+        if summary.mean is None:
+            return _NONE
+        return (_signed(summary.mean) + ("" if on_timed_frames else r"$^\ast$")
+                + (f" ({summary.n})" if summary.missing else ""))
+
+    def cells(machine: str, curve: str) -> list[str]:
+        row = rows.get((machine, curve))
+        if row is None:
+            return [_NONE, _NONE]
+        speedup = row["speedup_of_cujpegxl"]
+        return [_time(row["time_ms"].value), _NONE if speedup is None else _time(speedup.value)]
+
+    machine_names = " & ".join(["", "", *(f"\\multicolumn{{2}}{{c}}{{{names.MACHINES[machine]}}}"
+                                          for machine in rows_by_machine)]).strip()
+    rules = " ".join(f"\\cmidrule(lr){{{column}-{column + 1}}}"
+                     for column in range(3, 3 + 2 * len(rows_by_machine), 2))
+    return latex(
+        [f"{machine_names} \\\\\n{rules}\nCodec", "BD-rate (\\%)",
+         *("Time (ms)", "Speedup") * len(rows_by_machine)],
+        [[names.codec(curve), rate(curve),
+          *(cell for machine in rows_by_machine for cell in cells(machine, curve))]
+         for curve in _CONDENSED_SPEED_CURVES])
+
+
+def condensed_real_time(targets: Sequence[dict]) -> str:
+    """The replays with the chosen pipeline depth, and those that show why it was chosen.
+
+    Repeated runs share a row, with their smallest and largest value.
+    """
+    header = ["Input", "$d$", "Depth", "Dropped", "Late", "p50 (ms)", "p99 (ms)", "Max. (ms)",
+              "Energy per frame (mJ)", "Above baseline (mJ)"]
+
+    def spread(values: Iterable[float], number: Callable[[float], str] = _number) -> str:
+        ordered = sorted(values)
+        return "--".join(dict.fromkeys(map(number, (ordered[0], ordered[-1]))))
+
+    def row(runs: Sequence[dict]) -> list[str]:
+        [run, *_] = runs
+        return ["UVG" if run["input"] == rc.REAL_TIME_INPUT else "Noise", f"{run['distance']:g}",
+                run["pipeline_depth"],
+                *(spread((run[name] for run in runs), str)
+                  for name in ("dropped_frames", "late_frames")),
+                *(spread((run["latency_ms"][name].value for run in runs), _time)
+                  for name in ("p50", "p99")),
+                spread((run["latency_max_ms"] for run in runs), _time),
+                *(spread(run[name]["module"] for run in runs)
+                  for name in ("energy_mj", "energy_above_baseline_mj"))]
+
+    rows = []
+    for target in targets:
+        released = target["runs"][0]["released_frames"]
+        rows.append(_group_title(
+            f"{target['resolution']}, {target['fps']} fps ({released} frames per run)",
+            len(header), first=not rows))
+        repeated: dict[tuple, list[dict]] = {}
+        for run in target["runs"]:
+            if run["pipeline_depth"] <= target["pipeline_depth"]:
+                repeated.setdefault((run["input"], run["distance"], run["pipeline_depth"]),
+                                    []).append(run)
+        rows += map(row, repeated.values())
+    return latex(header, rows)
+
+
+def condensed_ablation(comparison: Comparison, operations: dict[str, str]) -> str:
+    metrics = ("ssimulacra2", "ms_ssim", "butteraugli")
+    headers = dict(zip(names.METRICS, _bd_rate_header()))
+    return latex(
+        ["Variant", *(headers[metric] for metric in metrics), "Saved operations per pixel"],
+        [[variant, *(_bd_rate(comparison, variant, metric, FULL, digits=2) for metric in metrics),
+          f"\\parbox[t]{{42mm}}{{\\raggedright {operations[variant]}\\strut}}"]
+         for variant in rc.ABLATION_VARIANTS], text_columns=(0, 4))

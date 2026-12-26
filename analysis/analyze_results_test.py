@@ -75,6 +75,11 @@ class AnalyzeResultsTest(unittest.TestCase):
                           numbers["clic"]["better_encoder"]["nvjpeg"]), ("libjxl e3", "cujpegxl"))
         self.assertIn(r"libjxl e3$^\dagger$ & $-$20.0", (
             self.root / "output" / "tables" / "bd_rate_jpeg_ai.tex").read_text())
+        condensed = (self.root / "output" / "tables" / "condensed_still_images.tex").read_text()
+        clic, jpeg_ai_rows = condensed.split(r"\multicolumn{6}{l}{JPEG AI}")
+        for rows in (clic, jpeg_ai_rows):
+            self.assertIn(r"libjxl e3$^\dagger$ & $-$20.0", rows)
+            self.assertNotIn("libjxl e2", rows)
 
     def test_speed_and_videos(self) -> None:
         self.write("videos", "speed")
@@ -123,6 +128,14 @@ class AnalyzeResultsTest(unittest.TestCase):
         gpu_codecs = (self.root / "output" / "tables" / "gpu_codecs.tex").read_text()
         self.assertRegex(gpu_codecs, r"nvJPEG, optimized Huffman & [\d.]+ & \$\+\$100\.0 ")
         self.assertRegex(gpu_codecs, r"nvJPEG, default Huffman & [\d.]+ & -- ")
+        condensed = (self.root / "output" / "tables" / "condensed_speed.tex").read_text()
+        self.assertRegex(condensed, r"gjxl e1 & \$-\$[\d.]+( & [\d.]+ & 10\.00){3} ")
+        self.assertRegex(condensed, r"nvJPEG & \$\+\$100\.0\$\^\\ast\$ & [\d.]+ & ")
+        self.assertRegex(condensed, r"NVENC HEVC p1 inter & \$\+\$25\.0\$\^\\ast\$ & -- & -- "
+                         r"& [\d.]+ & 3\.00 & -- & -- ")
+        self.assertEqual(condensed.count("gjxl e1"), 1)
+        self.assertIn(r"NVENC HEVC p1 inter$^\dagger$ & $+$25.0", (
+            self.root / "output" / "tables" / "condensed_videos.tex").read_text())
         conditions = numbers["conditions"][rc.GTX_1080_TI]
         self.assertEqual(conditions["ranges"]["gpu_mhz"], [1500, 1800])
         self.assertEqual(conditions["runs_with_reduced_clocks"], [
@@ -156,6 +169,10 @@ class AnalyzeResultsTest(unittest.TestCase):
         self.assertAlmostEqual(run["energy_above_baseline_mj"]["module"], 4000 / 120)
         self.assertAlmostEqual(run["latency_ms"]["p99"][0], 0.8 * 1000 / 120)
         self.assertEqual(run["cpu_cluster_shares"], {"0-3": 1, "4-5": 0})
+        self.assertIn("A9 & $-$1.00 [", (
+            self.root / "output" / "tables" / "condensed_ablation.tex").read_text())
+        self.assertIn("1080p, 120 fps", (
+            self.root / "output" / "tables" / "condensed_real_time.tex").read_text())
 
     def test_missing_results_are_named(self) -> None:
         self.write("ablation")

@@ -15,6 +15,7 @@ It writes to `$OUTPUT`:
 | `tables/cpu_clusters_*.tex` | Times by CPU cluster, only if a setting did not use the same one in all rounds |
 | `tables/file_differences.tex` | Differences between the files of the machines |
 | `tables/real_time_*.tex` | Replays by target; `real_time_targets.tex` has the range of the repeated runs |
+| `tables/condensed_*.tex` | Selected rows and columns of the tables above: `still_images`, `videos`, `speed` (all machines, 2160p), `real_time` (all targets) and `ablation` |
 | `tables/conditions.tex` | Clocks and temperatures while the GPU was in use, and the numbers of runs with reduced clocks and of rejected, repeated runs. Values that nvidia-smi could not read are left out |
 | `figures/*.eps` | Rate-distortion curves, time against distance, speed against BD-rate by machine, real-time latency |
 
@@ -22,6 +23,9 @@ It writes to `$OUTPUT`:
 - An effort without a BD-rate is missing in the figure of speed against BD-rate; its table has `--`.
 - Codecs without a distance are timed, and shown in the figures, at the setting whose quality is similar to that of cujpegxl at the distance. For NVENC in inter mode it is only roughly similar, as the settings were chosen in intra mode.
 - In `timed_settings_*.tex`, the quality of nvJPEG, nvJPEG2000 and NVENC is that of the video sequences on the RTX 5060; the file sizes are those of the timed encodes.
+- In `condensed_speed.tex`, the BD-rates of libjxl and gjxl are those on the timed frames for the Orin; an asterisk marks those on the video sequences. nvJPEG is the one with optimized Huffman tables. A speedup is a geometric mean over frames and settings, and thus not the ratio of the mean times.
+- `condensed_real_time.tex` has the runs with the chosen pipeline depth and with smaller ones, and ranges for repeated runs.
+- `condensed_speed.tex` is only written if the experiments include both `videos` and `speed`.
 - Latencies in real time are those of the encoded frames, without the dropped ones.
 - The confidence intervals of the BD-rates are t intervals over the images or sequences. They are computed on the logarithms of the rate ratios and then converted to percent.
 - In `bd_rate_*.tex`, except `spread`, `†` after a codec means that one encoder compresses better, without naming a metric: the BD-rates of SSIMULACRA2, MS-SSIM, PSNR and PSNR-Y over the whole range have the same sign, and none of their confidence intervals contains zero. The sign tells which one: cujpegxl if it is positive. `better_encoder` in `results.json` names it for every codec, or is `null` if no such claim is possible.

@@ -1,0 +1,44 @@
+# Copyright (c) 2026 Martino Pilia
+# SPDX-License-Identifier: BSD-3-Clause
+
+from __future__ import annotations
+
+import unittest
+
+import tables
+from intervals import Interval
+
+
+def _run(depth: int, distance: float = 1.0, input_name: str = "uvg_r", dropped: int = 0,
+         p50_ms: float = 5.0) -> dict:
+    return {"input": input_name, "distance": distance, "pipeline_depth": depth,
+            "released_frames": 100, "dropped_frames": dropped, "late_frames": 0,
+            "latency_ms": {name: Interval(p50_ms, None, None) for name in ("p50", "p99")},
+            "latency_max_ms": 6.0, "energy_mj": {"module": 20.0},
+            "energy_above_baseline_mj": {"module": 10.0}}
+
+
+def _rows(*runs: dict, chosen_depth: int) -> list[str]:
+    table = tables.condensed_real_time([{"resolution": "2160p", "fps": 60, "runs": runs,
+                                         "pipeline_depth": chosen_depth}])
+    _, rows = table.split("(100 frames per run)} \\\\\n")
+    return rows.split("\\bottomrule")[0].splitlines()
+
+
+class CondensedRealTimeTest(unittest.TestCase):
+
+    def test_depths_up_to_the_chosen_one_are_shown(self) -> None:
+        rows = _rows(_run(1, dropped=7), _run(2), _run(3), _run(2, 0.5),
+                     _run(2, 0.5, input_name="noise"), chosen_depth=2)
+        self.assertEqual([row.split(" & ")[:4] for row in rows], [
+            ["UVG", "1", "1", "7"], ["UVG", "1", "2", "0"], ["UVG", "0.5", "2", "0"],
+            ["Noise", "0.5", "2", "0"]])
+
+    def test_repeated_runs_share_a_row_with_their_range(self) -> None:
+        [row, _] = _rows(_run(1, p50_ms=5), _run(2), _run(3), _run(1, p50_ms=7),
+                         _run(1, p50_ms=6), _run(1, 3.0), chosen_depth=1)
+        self.assertEqual(row.split(" & ")[3:7], ["0", "0", "5.00--7.00", "5.00--7.00"])
+
+
+if __name__ == "__main__":
+    unittest.main()

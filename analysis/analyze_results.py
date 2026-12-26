@@ -55,6 +55,8 @@ def _still_images(evaluation: Evaluation, datasets: pathlib.Path, output: Output
         output.table(f"bd_rate_{name}", tables.bd_rates(comparison))
     output.table("bd_rate_spread_still_images", tables.bd_rate_spread(
         {names.INPUTS[name]: comparison for name, comparison in comparisons.items()}))
+    output.table("condensed_still_images", tables.condensed_still_images(
+        {name: comparisons[name] for name in ("clic", "jpeg_ai")}))
     for name in ("clic", "jpeg_ai"):
         figures.rate_distortion(comparisons[name], output.figure(f"rate_distortion_{name}"))
 
@@ -63,6 +65,7 @@ def _videos(evaluation: Evaluation, output: Output) -> compression.Comparison:
     comparison = compression.videos(evaluation)
     output.numbers["videos"] = comparison.to_json()
     output.table("bd_rate_uvg_v", tables.bd_rates(comparison))
+    output.table("condensed_videos", tables.condensed_videos(comparison))
     output.table("bd_rate_spread_uvg_v",
                  tables.bd_rate_spread({names.INPUTS["uvg_v"]: comparison}))
     figures.rate_distortion(comparison, output.figure("rate_distortion_uvg_v"))
@@ -108,6 +111,9 @@ def _speed(evaluation: Evaluation, videos: compression.Comparison | None,
         figures.frontier(rows, comparison, output.figure(f"frontier_{machine}"))
     if videos is not None:
         output.table("gpu_codecs", tables.gpu_codecs(speeds[rc.RTX_5060], videos))
+        # The BD-rates on the timed frames are nearly the same on all machines.
+        output.table("condensed_speed",
+                     tables.condensed_speed(speeds, comparisons[rc.ORIN], videos))
     output.table("bd_rate_spread_uvg_f", tables.bd_rate_spread(
         {names.MACHINES[machine]: comparison for machine, comparison in comparisons.items()}))
     output.table("file_differences", tables.file_differences(differences))
@@ -121,6 +127,7 @@ def _real_time(evaluation: Evaluation, output: Output) -> None:
         output.table(f"real_time_{target['resolution']}_{target['fps']}fps",
                      tables.real_time(target))
     output.table("real_time_targets", tables.real_time_targets(targets))
+    output.table("condensed_real_time", tables.condensed_real_time(targets))
     figures.real_time_latency(targets, output.figure("real_time_latency"))
 
 
@@ -129,6 +136,8 @@ def _ablation(evaluation: Evaluation, output: Output) -> None:
     operations = compression.ablation_operations()
     output.numbers["ablation"] = {**comparison.to_json(), "operations": operations}
     output.table("ablation", tables.ablation(comparison, operations["operations_per_pixel"]))
+    output.table("condensed_ablation", tables.condensed_ablation(
+        comparison, operations["operations_per_pixel"]))
 
 
 def _conditions(evaluation: Evaluation, experiments: list[str], output: Output) -> None:

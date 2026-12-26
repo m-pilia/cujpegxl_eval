@@ -75,6 +75,16 @@ py_test(
     ],
 )
 
+py_test(
+    name = "tables_test",
+    size = "small",
+    srcs = ["tables_test.py"],
+    deps = [
+        ":analyze_results_lib",
+        ":intervals",
+    ],
+)
+
 py_library(
     name = "tegrastats",
     srcs = ["tegrastats.py"],
