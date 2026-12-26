@@ -8,7 +8,7 @@ It writes to `$OUTPUT`:
 |---|---|
 | `results.json` | Every number of the tables and figures, and the values of the single images and sequences |
 | `tables/bd_rate_*.tex` | BD-rates against cujpegxl in percent, by input, positive if a codec needs more bits; `spread` has the distribution over the images or sequences |
-| `tables/ablation.tex` | BD-rates of the [variants](ablation.md), and the operations per pixel that cujpegxl saves. Those of A2, A9, A14a and A14b depend on the image; `results.json` names it |
+| `tables/ablation.tex` | BD-rates of the [variants](ablation.md) |
 | `tables/speed_*.tex`, `timed_settings_*.tex` | Single-frame speed by machine; time, file size and quality at each setting. A speedup above 1 means that cujpegxl is faster |
 | `tables/gpu_codecs.tex` | Speed of the GPU codecs on the RTX 5060 next to their BD-rates on video |
 | `tables/pipelining.tex` | Period, latency and CPU time of cujpegxl by pipeline depth |

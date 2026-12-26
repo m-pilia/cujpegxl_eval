@@ -127,15 +127,14 @@ def bd_rate_spread(comparisons: dict[str, Comparison]) -> str:
                  text_columns=(0, 1))
 
 
-def ablation(comparison: Comparison, operations: dict[str, str]) -> str:
+def ablation(comparison: Comparison) -> str:
     tested, *others = _bd_rate_header()
     return latex(
-        ["Variant", tested, "Adjusted $p$", *others, "Saved operations per pixel"],
+        ["Variant", tested, "Adjusted $p$", *others],
         [[variant, _bd_rate(comparison, variant, "ssimulacra2", FULL),
           _p_value(comparison.rate(variant).adjusted_p_value),
-          *(_bd_rate(comparison, variant, metric, FULL) for metric in list(names.METRICS)[1:]),
-          operations[variant]]
-         for variant in rc.ABLATION_VARIANTS], text_columns=(0, 7))
+          *(_bd_rate(comparison, variant, metric, FULL) for metric in list(names.METRICS)[1:])]
+         for variant in rc.ABLATION_VARIANTS])
 
 
 def _timed_name(row: dict) -> str:
@@ -391,11 +390,10 @@ def condensed_real_time(targets: Sequence[dict]) -> str:
     return latex(header, rows)
 
 
-def condensed_ablation(comparison: Comparison, operations: dict[str, str]) -> str:
+def condensed_ablation(comparison: Comparison) -> str:
     metrics = ("ssimulacra2", "ms_ssim", "butteraugli")
     headers = dict(zip(names.METRICS, _bd_rate_header()))
     return latex(
-        ["Variant", *(headers[metric] for metric in metrics), "Saved operations per pixel"],
-        [[variant, *(_bd_rate(comparison, variant, metric, FULL, digits=2) for metric in metrics),
-          f"\\parbox[t]{{42mm}}{{\\raggedright {operations[variant]}\\strut}}"]
-         for variant in rc.ABLATION_VARIANTS], text_columns=(0, 4))
+        ["Variant", *(headers[metric] for metric in metrics)],
+        [[variant, *(_bd_rate(comparison, variant, metric, FULL, digits=2) for metric in metrics)]
+         for variant in rc.ABLATION_VARIANTS])

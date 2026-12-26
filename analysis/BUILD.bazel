@@ -17,7 +17,6 @@ py_library(
         "speed.py",
         "tables.py",
     ],
-    data = ["ablation_operations.json"],
     imports = ["."],
     deps = [
         ":intervals",

@@ -133,11 +133,9 @@ def _real_time(evaluation: Evaluation, output: Output) -> None:
 
 def _ablation(evaluation: Evaluation, output: Output) -> None:
     comparison = compression.ablation(evaluation)
-    operations = compression.ablation_operations()
-    output.numbers["ablation"] = {**comparison.to_json(), "operations": operations}
-    output.table("ablation", tables.ablation(comparison, operations["operations_per_pixel"]))
-    output.table("condensed_ablation", tables.condensed_ablation(
-        comparison, operations["operations_per_pixel"]))
+    output.numbers["ablation"] = comparison.to_json()
+    output.table("ablation", tables.ablation(comparison))
+    output.table("condensed_ablation", tables.condensed_ablation(comparison))
 
 
 def _conditions(evaluation: Evaluation, experiments: list[str], output: Output) -> None:

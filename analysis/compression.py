@@ -8,7 +8,6 @@ from __future__ import annotations
 import collections
 import dataclasses
 import io
-import json
 import pathlib
 from statistics import fmean
 
@@ -23,8 +22,6 @@ ANCHOR = "cujpegxl"
 SPLIT = "d=1.6"
 # One encoder compresses better, without naming a metric, only if it does by all of these.
 _METRICS_OF_CLAIM = ("ssimulacra2", "ms_ssim", "psnr", "psnr_y")
-
-_OPERATIONS = pathlib.Path(__file__).with_name("ablation_operations.json")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,9 +134,3 @@ def ablation(evaluation: Evaluation) -> Comparison:
               for records in evaluation.records(rc.ORIN, f"ablation_{variant}", variant).values()}
     anchor = evaluation.records(rc.ORIN, "clic")[ANCHOR]
     return _adjust_together({"clic": compare(curves, anchor)})["clic"]
-
-
-def ablation_operations() -> dict:
-    """The operations per pixel that each simplification saves, derived from the code, and the
-    image and setting for those that depend on them."""
-    return json.loads(_OPERATIONS.read_text())
