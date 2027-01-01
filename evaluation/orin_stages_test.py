@@ -106,7 +106,7 @@ class OrinStagesTest(unittest.TestCase):
         self._write_program("bin/tegrastats", TEGRASTATS)
         self._write_program("bin/df", DF)
         self._write_program("bin/dd", DD)
-        for build in (experiment_stages.PRODUCTION, "A6b"):
+        for build in (experiment_stages.PRODUCTION, "A6"):
             for name in ("encode_bench", "rgb_bench", "real_time_bench"):
                 self._write_program(f"builds/{build}/{name}", PROGRAM)
 
@@ -193,21 +193,21 @@ class OrinStagesTest(unittest.TestCase):
                 self.assertIn(f'{{\n  "metadata": {{\n    "environment": {record},\n', document)
 
     def test_saving_stage_uses_the_build_of_the_variant(self) -> None:
-        names = self._keep_runs("ablation_A6b", 2)
-        result = self._run("ablation_A6b")
+        names = self._keep_runs("ablation_A6", 2)
+        result = self._run("ablation_A6")
         self.assertEqual(result.returncode, 0, result.stdout)
         for name in names:
             self.assertEqual(
-                {path.name for path in (self.results / "ablation_A6b" / name).iterdir()},
+                {path.name for path in (self.results / "ablation_A6" / name).iterdir()},
                 {"run.json", "program.log", "frame.jxl"})
-        self.assertTrue(all(command.startswith(str(self.root / "builds" / "A6b"))
+        self.assertTrue(all(command.startswith(str(self.root / "builds" / "A6"))
                             for command in self._commands()))
 
     def test_keeps_the_messages_of_a_successful_run(self) -> None:
-        [name] = self._keep_runs("ablation_A6b", 1)
+        [name] = self._keep_runs("ablation_A6", 1)
         self._set_state("hook", "echo did not converge >&2")
-        self.assertEqual(self._run("ablation_A6b").returncode, 0)
-        log = self.results / "ablation_A6b" / name / "program.log"
+        self.assertEqual(self._run("ablation_A6").returncode, 0)
+        log = self.results / "ablation_A6" / name / "program.log"
         self.assertIn("did not converge", log.read_text())
 
     def test_continues_after_an_interruption_at_the_run_that_was_cut(self) -> None:
@@ -277,9 +277,9 @@ class OrinStagesTest(unittest.TestCase):
 
     def test_rejects_a_program_with_the_stamp_of_another_build_or_none(self) -> None:
         for stage, stamp, message in (
-                ("ablation_A6b", '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"', "production, not of A6b"),
-                ("clic", '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"\n"STABLE_CUJPEGXL_VARIANT": "A6b"',
-                 "A6b, not of production"),
+                ("ablation_A6", '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"', "production, not of A6"),
+                ("clic", '"STABLE_CUJPEGXL_EVAL_COMMIT": "ab"\n"STABLE_CUJPEGXL_VARIANT": "A6"',
+                 "A6, not of production"),
                 ("uvg_f", '"STABLE_CUJPEGXL_COMMIT": "ab"', "no build stamp of cujpegxl_eval")):
             with self.subTest(stage):
                 self._set_state("stamp", stamp)

@@ -64,7 +64,7 @@ score() { python3 evaluation/score_stages.py --inputs $INPUTS --datasets-root $D
 score --machine rtx5060 --results $RTX5060_RESULTS --scores $RTX5060_SCORES clic jpeg_ai clic_rgb uvg_f
 score --machine gtx1080ti --results $GTX1080TI_RESULTS --scores $GTX1080TI_SCORES uvg_f
 score --machine jetson_jp62 --results $JETSON_RESULTS --scores $JETSON_SCORES \
-    clic jpeg_ai uvg_f comparison ablation_{A2,A3,A4,A5,A6,A6b,A7,A9,A14a,A14b}
+    clic jpeg_ai uvg_f comparison ablation_{A1,A2,A3,A4,A5,A6,A7,A8,A9,A10}
 ```
 
 ### 5. Compare the machines

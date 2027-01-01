@@ -1,0 +1,252 @@
+--- a/src/BUILD.bazel
++++ b/src/BUILD.bazel
+@@ -202,7 +202,6 @@
+     name = "cfl",
+     hdrs = ["cfl.h"],
+     copts = RUNTIME_COPTS,
+-    deps = [":round_to_int"],
+ )
+ 
+ cc_library(
+--- a/src/cfl.h
++++ b/src/cfl.h
+@@ -7,8 +7,6 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
+-#include "round_to_int.h"
+-
+ namespace cujpegxl {
+ 
+ // Chroma-from-luma color model and per-tile estimation, matching libjxl's
+@@ -44,25 +42,6 @@
+     return m < CFL_MAP_MIN ? CFL_MAP_MIN : (m > CFL_MAP_MAX ? CFL_MAP_MAX : m);
+ }
+ 
+-// Quantizes a correlation factor (delta over the channel's base) to a signed map
+-// value: m = round(delta * color_factor), clamped to the int8 range. ytox uses
+-// base 0, ytob base 1, so the estimator passes the regression slope and the
+-// slope-minus-one respectively.
+-CUJPEGXL_CFL_HD inline int cfl_quantize_factor(float delta_over_base) {
+-    return cfl_clamp_map(round_to_int(delta_over_base * CFL_COLOR_FACTOR));
+-}
+-
+-// Converts the least-squares regression sums of a tile to color-map values:
+-// Y-to-X from the slope Sxy/Syy, Y-to-B from the residual-over-base slope
+-// Sby/Syy. A degenerate (zero-energy) tile maps to the base.
+-CUJPEGXL_CFL_HD inline void cfl_maps_from_sums(float sxy, float syy, float sby, int* ytox_map,
+-                                               int* ytob_map) {
+-    const float fx{syy > 0.0f ? sxy / syy : 0.0f};
+-    const float db{syy > 0.0f ? sby / syy : 0.0f};
+-    *ytox_map = cfl_quantize_factor(fx);
+-    *ytob_map = cfl_quantize_factor(db);
+-}
+-
+ }  // namespace cujpegxl
+ 
+ #endif  // CUJPEGXL_SRC_CFL_H_
+--- a/src/frontend_quantize.cu
++++ b/src/frontend_quantize.cu
+@@ -378,6 +378,89 @@
+     }
+ }
+ 
++// The derivative of libjxl's chroma-from-luma cost (CFLFunction::Compute in
++// enc_chroma_from_luma.cc) at a color factor and at CFL_DERIVATIVE_STEP above
++// and below it.
++struct CflDerivative {
++    float at;
++    float above;
++    float below;
++};
++
++constexpr float CFL_DERIVATIVE_STEP{100.0f};
++
++// The terms of one coefficient, whose luma and chroma values `luma` and `chroma`
++// are in quant steps of the chroma channel. Like in libjxl, a residual of at
++// least 100 at `x` drops out of all three derivatives.
++__device__ inline CflDerivative cfl_derivative_terms(float luma, float chroma, float base,
++                                                     float x) {
++    const float a{CFL_COLOR_SCALE * luma};
++    const float b{base * luma - chroma};
++    const auto term = [a](float residual) {
++        const float d{2.0f / 3.0f * a * (fabsf(residual) + 1.0f)};
++        return residual < 0.0f ? -d : d;
++    };
++    const float residual{a * x + b};
++    if (fabsf(residual) >= 100.0f) {
++        return {};
++    }
++    return {term(residual), term(a * (x + CFL_DERIVATIVE_STEP) + b),
++            term(a * (x - CFL_DERIVATIVE_STEP) + b)};
++}
++
++// libjxl's FindBestMultiplier (enc_chroma_from_luma.cc) without `fast`: the color
++// map value of a tile of `num` coefficients, of which each thread of the block
++// holds TILE_SIDE. Returns the same value on every thread.
++__device__ int cfl_best_multiplier(const float (&luma)[TILE_SIDE], const float (&chroma)[TILE_SIDE],
++                                   float num, float base, float (&warp_sums)[3][QUANT_WARPS]) {
++    constexpr int MAX_ITERATIONS{20};
++    constexpr float REGULARIZATION{1e-9f};
++    constexpr float MAX_STEP{20.0f};
++    constexpr float CONVERGED_STEP{3e-3f};
++    constexpr float CURVATURE_STABILIZER{0.85f};
++    constexpr float TOWARDS_ZERO{2.6f};
++    const float regularization{2.0f * REGULARIZATION * num};
++    float x{0.0f};
++    for (int it{0}; it < MAX_ITERATIONS; ++it) {
++        CflDerivative sum{};
++#pragma unroll
++        for (std::uint32_t k{0}; k < TILE_SIDE; ++k) {
++            const CflDerivative d{cfl_derivative_terms(luma[k], chroma[k], base, x)};
++            sum.at += d.at;
++            sum.above += d.above;
++            sum.below += d.below;
++        }
++        for (std::uint32_t s{16}; s > 0; s >>= 1) {
++            sum.at += __shfl_xor_sync(~0u, sum.at, s);
++            sum.above += __shfl_xor_sync(~0u, sum.above, s);
++            sum.below += __shfl_xor_sync(~0u, sum.below, s);
++        }
++        __syncthreads();
++        if (threadIdx.x % 32 == 0) {
++            const std::uint32_t warp{threadIdx.x / 32};
++            warp_sums[0][warp] = sum.at;
++            warp_sums[1][warp] = sum.above;
++            warp_sums[2][warp] = sum.below;
++        }
++        __syncthreads();
++        sum = {regularization * x, regularization * (x + CFL_DERIVATIVE_STEP),
++               regularization * (x - CFL_DERIVATIVE_STEP)};
++        for (std::uint32_t warp{0}; warp < QUANT_WARPS; ++warp) {
++            sum.at += warp_sums[0][warp];
++            sum.above += warp_sums[1][warp];
++            sum.below += warp_sums[2][warp];
++        }
++        const float curvature{(sum.above - sum.below) / (2.0f * CFL_DERIVATIVE_STEP)};
++        const float step{sum.at / (curvature + CURVATURE_STABILIZER)};
++        x -= fminf(MAX_STEP, fmaxf(-MAX_STEP, step));
++        if (fabsf(step) < CONVERGED_STEP) {
++            break;
++        }
++    }
++    x = x >= TOWARDS_ZERO ? x - TOWARDS_ZERO : (x <= -TOWARDS_ZERO ? x + TOWARDS_ZERO : 0.0f);
++    return cfl_clamp_map(static_cast<int>(roundf(x)));
++}
++
+ // One order-statistics warp per channel and slot parity.
+ constexpr std::uint32_t ORDER_STATS_WARPS = 3 * 2;
+ static_assert(TILE_POSITIONS / 32 + ORDER_STATS_WARPS <= QUANT_WARPS);
+@@ -394,8 +477,8 @@
+ // - Y is quantized first, since it does not depend on the color map; each
+ //   thread keeps its Y roundtrip values, scaled by the quantizer strength, in
+ //   registers for the X/B residuals, which are quantized in quant steps.
+-// - The CfL regression sums are reduced per slot and tile row, then over the
+-//   block, in a fixed order.
++// - The color map is fitted per channel by libjxl's Newton iterations over the
++//   tile's coefficients in quant steps, one slot and tile row per thread.
+ // - Each position derives its DC from its transform's LLF corner in the staged
+ //   tile and quantizes it.
+ // - X and B are quantized against the tile's color map.
+@@ -423,7 +506,6 @@
+     // Word j, bit k: slot 2k + j is non-zero.
+     __shared__ uint2 tile_nz_mask[3][TILE_POSITIONS];
+     __shared__ float cfl_warp[3][QUANT_WARPS];
+-    __shared__ float cfl_ratio[2];
+ 
+     const std::uint32_t nblk{bw * bh};
+     const std::uint32_t cplane{nblk * BLOCK_SLOTS};
+@@ -476,36 +558,6 @@
+     }
+     __syncthreads();
+ 
+-    {
+-        const std::uint32_t slot{tid % BLOCK_SLOTS};
+-        const std::uint32_t row{tid / BLOCK_SLOTS};
+-        float sxy{0.0f};
+-        float syy{0.0f};
+-        float sby{0.0f};
+-#pragma unroll
+-        for (std::uint32_t p{row * TILE_SIDE}; p < (row + 1) * TILE_SIDE; ++p) {
+-            if (!((tile_llf_mask[p] >> slot) & 1)) {
+-                const std::uint32_t at{p * BLOCK_SLOTS + slot};
+-                const float xr{__half2float(tile_coeffs[0][at])};
+-                const float yr{__half2float(tile_coeffs[1][at])};
+-                const float br{__half2float(tile_coeffs[2][at])};
+-                sxy += xr * yr;
+-                syy += yr * yr;
+-                sby += (br - CFL_BASE_B * yr) * yr;
+-            }
+-        }
+-        for (std::uint32_t s{16}; s > 0; s >>= 1) {
+-            sxy += __shfl_xor_sync(~0u, sxy, s);
+-            syy += __shfl_xor_sync(~0u, syy, s);
+-            sby += __shfl_xor_sync(~0u, sby, s);
+-        }
+-        if (lane == 0) {
+-            cfl_warp[0][warp] = sxy;
+-            cfl_warp[1][warp] = syy;
+-            cfl_warp[2][warp] = sby;
+-        }
+-    }
+-
+     // One DC per thread: warps 0-3 take Y in lanes 0-15 and B in lanes 16-31
+     // of 16 positions each (B is predicted from the Y DC of its position),
+     // warps 4-5 take X of 32 positions each.
+@@ -577,29 +629,34 @@
+     }
+     __syncthreads();
+ 
+-    if (warp == 0) {
+-        float sxy{lane < QUANT_WARPS ? cfl_warp[0][lane] : 0.0f};
+-        float syy{lane < QUANT_WARPS ? cfl_warp[1][lane] : 0.0f};
+-        float sby{lane < QUANT_WARPS ? cfl_warp[2][lane] : 0.0f};
+-        for (std::uint32_t s{QUANT_WARPS / 2}; s > 0; s >>= 1) {
+-            sxy += __shfl_xor_sync(~0u, sxy, s);
+-            syy += __shfl_xor_sync(~0u, syy, s);
+-            sby += __shfl_xor_sync(~0u, sby, s);
+-        }
+-        if (lane == 0) {
+-            int mx{0};
+-            int mb{0};
+-            cfl_maps_from_sums(sxy, syy, sby, &mx, &mb);
+-            ytox_map[tile] = static_cast<std::int8_t>(mx);
+-            ytob_map[tile] = static_cast<std::int8_t>(mb);
+-            cfl_ratio[0] = cfl_ytox_ratio(mx);
+-            cfl_ratio[1] = cfl_ytob_ratio(mb);
+-        }
++    // LLF slots and positions outside the frame are 0; libjxl counts the former
++    // in the regularization.
++    const float tile_coefficients{static_cast<float>(cols * rows * BLOCK_SLOTS)};
++    const auto fit_color_map = [&](std::uint32_t c, const float* inv_weights, float base) {
++        constexpr float LIBJXL_CFL_SCALE{128.0f};
++        const std::uint32_t slot{tid % BLOCK_SLOTS};
++        float luma[TILE_SIDE];
++        float chroma[TILE_SIDE];
++#pragma unroll
++        for (std::uint32_t k{0}; k < TILE_SIDE; ++k) {
++            const std::uint32_t p{tid / BLOCK_SLOTS * TILE_SIDE + k};
++            const bool counts{!((tile_llf_mask[p] >> slot) & 1)};
++            const float steps{counts ? tile_qgsf[p] * LIBJXL_CFL_SCALE *
++                                           inv_weights[tile_entry[p] + slot]
++                                     : 0.0f};
++            luma[k] = __half2float(tile_coeffs[1][p * BLOCK_SLOTS + slot]) * steps;
++            chroma[k] = __half2float(tile_coeffs[c][p * BLOCK_SLOTS + slot]) * steps;
++        }
++        return cfl_best_multiplier(luma, chroma, tile_coefficients, base, cfl_warp);
++    };
++    const int mx{fit_color_map(0, tables->x_inv_weight, CFL_BASE_X)};
++    const int mb{fit_color_map(2, tables->b_inv_weight, CFL_BASE_B)};
++    if (tid == 0) {
++        ytox_map[tile] = static_cast<std::int8_t>(mx);
++        ytob_map[tile] = static_cast<std::int8_t>(mb);
+     }
+-    __syncthreads();
+-
+-    const float ytox{cfl_ratio[0]};
+-    const float ytob{cfl_ratio[1]};
++    const float ytox{cfl_ytox_ratio(mx)};
++    const float ytob{cfl_ytob_ratio(mb)};
+ #pragma unroll
+     for (std::uint32_t k{0}; k < QUANT_STEPS; ++k) {
+         const std::uint32_t p{k * QUANT_WARPS + warp};

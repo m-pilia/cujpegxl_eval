@@ -161,7 +161,7 @@ class AnalyzeResultsTest(unittest.TestCase):
         self.write("real_time", "ablation")
         numbers = self.numbers("real_time", "ablation")
         self.assertAlmostEqual(
-            self.rate(numbers["ablation"], "A9")["summary"]["mean"], -1)
+            self.rate(numbers["ablation"], "A8")["summary"]["mean"], -1)
         target = numbers["real_time"][3]
         self.assertEqual((target["fps"], target["pipeline_depth"], target["sustained"],
                           target["repeated_runs"]["runs"]), (120, 1, True, 3))
@@ -170,7 +170,7 @@ class AnalyzeResultsTest(unittest.TestCase):
         self.assertAlmostEqual(run["latency_ms"]["p99"][0], 0.8 * 1000 / 120)
         self.assertEqual(run["cpu_cluster_shares"], {"0-3": 1, "4-5": 0})
         self.assertAlmostEqual(run["cpu_share"], 0.002 * 120 / 6)
-        self.assertIn("A9 & $-$1.00 [", (
+        self.assertIn("A8 & $-$1.00 [", (
             self.root / "output" / "tables" / "condensed_ablation.tex").read_text())
         self.assertIn("1080p, 120 fps", (
             self.root / "output" / "tables" / "condensed_real_time.tex").read_text())

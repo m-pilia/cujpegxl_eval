@@ -129,7 +129,7 @@ class SavingStagesTest(StagesTest):
                 ("has no build stamp", "stamp = None"),
                 ("has no build stamp of cujpegxl_eval",
                  "del stamp['STABLE_CUJPEGXL_EVAL_COMMIT']"),
-                ("is a build of A6b", "stamp['STABLE_CUJPEGXL_VARIANT'] = 'A6b'"),
+                ("is a build of A6", "stamp['STABLE_CUJPEGXL_VARIANT'] = 'A6'"),
                 ("a machine with the GPU", "gpu = 'Orin'"),
                 ("has another command", "sys.argv.insert(1, '--distance=9.0')"),
                 ("the frames are not those",

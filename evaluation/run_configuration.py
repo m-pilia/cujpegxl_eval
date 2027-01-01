@@ -281,7 +281,7 @@ MAX_CLOCK_RATE_ERROR = 0.001
 
 
 # Ablation: the builds of cujpegxl that doc/ablation.md describes.
-ABLATION_VARIANTS = ("A2", "A3", "A4", "A5", "A6", "A6b", "A7", "A9", "A14a", "A14b")
+ABLATION_VARIANTS = ("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10")
 
 
 # The codecs whose compression on a machine is taken from the RTX 5060's files, and the largest mean
