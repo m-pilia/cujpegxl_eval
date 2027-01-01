@@ -11,6 +11,7 @@ from typing import Iterable, Sequence
 
 # The cores of the two CPU clusters of the Orin Nano.
 CPU_CLUSTERS = {"0-3": range(0, 4), "4-5": range(4, 6)}
+CPU_CORES = sum(map(len, CPU_CLUSTERS.values()))
 MIXED = "mixed"
 # Of the samples, for the busiest core of a run to count as in one cluster.
 _MIN_CLUSTER_SHARE = 0.75

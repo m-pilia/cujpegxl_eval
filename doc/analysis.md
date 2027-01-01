@@ -24,7 +24,7 @@ It writes to `$OUTPUT`:
 - Codecs without a distance are timed, and shown in the figures, at the setting whose quality is similar to that of cujpegxl at the distance. For NVENC in inter mode it is only roughly similar, as the settings were chosen in intra mode.
 - In `timed_settings_*.tex`, the quality of nvJPEG, nvJPEG2000 and NVENC is that of the video sequences on the RTX 5060; the file sizes are those of the timed encodes.
 - In `condensed_speed.tex`, the BD-rates of libjxl and gjxl are those on the timed frames for the Orin; an asterisk marks those on the video sequences. nvJPEG is the one with optimized Huffman tables. A speedup is a geometric mean over frames and settings, and thus not the ratio of the mean times.
-- `condensed_real_time.tex` has the runs with the chosen pipeline depth and with smaller ones, and ranges for repeated runs.
+- `condensed_real_time.tex` has the runs with the chosen pipeline depth and with smaller ones, and ranges for repeated runs. Its CPU use (`cpu_share` in `results.json`) is the CPU time of the process, divided by the duration of the run and the number of CPU cores: 100% means that all six cores are fully used. Its GPU use is the share of the time in which the GPU was busy.
 - `condensed_speed.tex` is only written if the experiments include both `videos` and `speed`.
 - Latencies in real time are those of the encoded frames, without the dropped ones.
 - The confidence intervals of the BD-rates are t intervals over the images or sequences. They are computed on the logarithms of the rate ratios and then converted to percent.

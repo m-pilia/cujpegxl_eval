@@ -46,6 +46,9 @@ def _run(timed: TimedDocument, idle_mw: dict[str, float]) -> dict:
             name: (row["mean_power_mw"][rail] - idle_mw[rail]) * seconds_per_encoded_frame
             for name, rail in _POWER_RAILS.items()},
         "gpu_busy_share": row["gpu_busy_share"],
+        # Of all cores together.
+        "cpu_share": (row["cpu_us_per_frame"] / 1e6 / seconds_per_encoded_frame
+                      / tegrastats.CPU_CORES),
         "cpu_ms": row["cpu_us_per_frame"] / 1e3,
         "cpu_cluster_shares": tegrastats.cluster_shares(tegrastats.with_gpu_use(samples)),
         "encoder_memory_mb": row["encoder_memory_bytes"] / 1e6,

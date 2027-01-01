@@ -169,10 +169,22 @@ class AnalyzeResultsTest(unittest.TestCase):
         self.assertAlmostEqual(run["energy_above_baseline_mj"]["module"], 4000 / 120)
         self.assertAlmostEqual(run["latency_ms"]["p99"][0], 0.8 * 1000 / 120)
         self.assertEqual(run["cpu_cluster_shares"], {"0-3": 1, "4-5": 0})
+        self.assertAlmostEqual(run["cpu_share"], 0.002 * 120 / 6)
         self.assertIn("A9 & $-$1.00 [", (
             self.root / "output" / "tables" / "condensed_ablation.tex").read_text())
         self.assertIn("1080p, 120 fps", (
             self.root / "output" / "tables" / "condensed_real_time.tex").read_text())
+
+    def test_dropped_frames_use_no_cpu_time(self) -> None:
+        self.write("real_time")
+        [path] = (self.writers[rc.ORIN].results / "real_time_1080p_120fps").glob("noise_*/run.json")
+        document = json.loads(path.read_text())
+        [row] = document["rows"]
+        row["encoded_frames"] = row["dropped_frames"] = row["released_frames"] // 2
+        path.write_text(json.dumps(document))
+        [run] = [run for run in self.numbers("real_time")["real_time"][3]["runs"]
+                 if run["dropped_frames"]]
+        self.assertAlmostEqual(run["cpu_share"], 0.002 * 60 / 6)
 
     def test_missing_results_are_named(self) -> None:
         self.write("ablation")

@@ -357,7 +357,8 @@ def condensed_real_time(targets: Sequence[dict]) -> str:
     Repeated runs share a row, with their smallest and largest value.
     """
     header = ["Input", "$d$", "Depth", "Dropped", "Late", "p50 (ms)", "p99 (ms)", "Max. (ms)",
-              "Energy per frame (mJ)", "Above baseline (mJ)"]
+              "CPU, all cores (\\%)", "GPU busy (\\%)", "Energy per frame (mJ)",
+              "Above baseline (mJ)"]
 
     def spread(values: Iterable[float], number: Callable[[float], str] = _number) -> str:
         ordered = sorted(values)
@@ -372,6 +373,8 @@ def condensed_real_time(targets: Sequence[dict]) -> str:
                 *(spread((run["latency_ms"][name].value for run in runs), _time)
                   for name in ("p50", "p99")),
                 spread((run["latency_max_ms"] for run in runs), _time),
+                *(spread((100 * run[name] for run in runs), lambda value: _number(value, 0))
+                  for name in ("cpu_share", "gpu_busy_share")),
                 *(spread(run[name]["module"] for run in runs)
                   for name in ("energy_mj", "energy_above_baseline_mj"))]
 
